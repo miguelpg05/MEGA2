@@ -102,8 +102,11 @@ export default function PersonalizarTest() {
     setAviso('');
     if (seleccionValida.length === 0) { setAviso('Elige al menos un tema.'); return; }
     if (disponibles === 0) { setAviso('Los temas elegidos todavía no tienen preguntas.'); return; }
-    const n = Number(numPreguntas);
-    if (!Number.isInteger(n) || n < 1) { setAviso('Indica un número de preguntas válido.'); return; }
+    const n = Math.min(MAX_PREGUNTAS, Math.floor(Number(numPreguntas)));
+    if (numPreguntas === '' || !Number.isInteger(n) || n < 1) {
+      setAviso(`Indica cuántas preguntas quieres (entre 1 y ${MAX_PREGUNTAS}).`);
+      return;
+    }
     if (tiempo === 'otro' && (!Number.isFinite(minutos) || minutos <= 0 || minutos > 600)) {
       setAviso('Indica un tiempo entre 1 y 600 minutos, o elige "Sin límite".');
       return;
@@ -204,13 +207,31 @@ export default function PersonalizarTest() {
         <section className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-gray-100">
           <h2 className="font-semibold text-gray-800 mb-4"><span className="text-orange-500 mr-1">2.</span> Número de preguntas</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {OPCIONES_PREGUNTAS.map((n) => (
-              <button key={n} onClick={() => setNumPreguntas(n)} className={chip(Number(numPreguntas) === n)}>{n}</button>
-            ))}
+            {OPCIONES_PREGUNTAS.map((n) => {
+              // Con temas elegidos, las cantidades que superan las preguntas disponibles se atenúan
+              const excede = seleccionValida.length > 0 && disponibles > 0 && n > disponibles;
+              return (
+                <button key={n} onClick={() => setNumPreguntas(n)} disabled={excede}
+                  title={excede ? `Solo hay ${disponibles} preguntas en los temas elegidos` : undefined}
+                  className={`${chip(Number(numPreguntas) === n && !excede)} disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:border-gray-100`}>
+                  {n}
+                </button>
+              );
+            })}
+            {seleccionValida.length > 0 && disponibles > 0 && disponibles < MAX_PREGUNTAS && !OPCIONES_PREGUNTAS.includes(disponibles) && (
+              <button onClick={() => setNumPreguntas(disponibles)} className={chip(Number(numPreguntas) >= disponibles)}>
+                Todas ({disponibles})
+              </button>
+            )}
             <label className="flex items-center gap-2 text-sm text-gray-500 ml-1">
               Otro:
-              <input type="number" min={1} max={MAX_PREGUNTAS} value={numPreguntas}
-                onChange={(e) => setNumPreguntas(e.target.value === '' ? '' : Math.max(1, Math.min(MAX_PREGUNTAS, Math.floor(Number(e.target.value)))))}
+              {/* Se deja escribir libremente (incluso borrar el campo); se ajusta al salir */}
+              <input type="number" inputMode="numeric" min={1} max={MAX_PREGUNTAS} value={numPreguntas}
+                onChange={(e) => setNumPreguntas(e.target.value.replace(/[^0-9]/g, '').slice(0, 3))}
+                onBlur={() => {
+                  const n = Math.floor(Number(numPreguntas));
+                  if (numPreguntas !== '' && Number.isFinite(n)) setNumPreguntas(Math.max(1, Math.min(MAX_PREGUNTAS, n)));
+                }}
                 className="w-24 px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 outline-none focus:ring-2 focus:ring-orange-500" />
             </label>
           </div>

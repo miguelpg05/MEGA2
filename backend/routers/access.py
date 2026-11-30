@@ -9,8 +9,7 @@ cursos del archivo (los que desaparecen se dan de baja; si un alumno desaparece
 del todo, se queda sin cursos pero conserva su cuenta e historial).
 """
 import io
-import os
-from datetime import datetime
+from models import ahora_utc
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -24,7 +23,7 @@ from services.matriculas import ROL_ESTUDIANTE, aplicar_matriculas_usuario
 
 router = APIRouter(prefix="/api/admin/access", tags=["Sincronización Access"])
 
-DOMINIO = os.getenv("GOOGLE_HOSTED_DOMAIN", "academiamega.net")
+from services.academia import DOMINIO_ACADEMIA as DOMINIO  # noqa: E402
 MAX_MB = 10
 MAX_LISTA = 300  # elementos máximos devueltos en cada lista de la vista previa
 
@@ -110,7 +109,7 @@ async def sincronizar(
         return resumen
 
     # --- Aplicar: el Access pasa a ser la foto completa de matrículas ---
-    ahora = datetime.utcnow()
+    ahora = ahora_utc()
     db.query(MatriculaAccess).delete(synchronize_session=False)
     for email, cursos_ids in deseadas.items():
         al = alumnos.get(email)

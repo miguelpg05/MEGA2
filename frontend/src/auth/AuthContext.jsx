@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { apiFetch } from '../api';
+import { identificarUsuario } from '../utils/monitorizacion';
 
 const AuthContext = createContext(null);
 
@@ -22,6 +23,7 @@ export function AuthProvider({ children }) {
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('sesión no válida'))))
       .then((data) => {
         setUsuario(data);
+        identificarUsuario(data.usuario_id);
         // Mantenemos localStorage sincronizado con la verdad del servidor
         localStorage.setItem('nombre_usuario', data.nombre);
         localStorage.setItem('usuario_id', data.usuario_id);

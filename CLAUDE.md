@@ -31,16 +31,18 @@ backend/
     temas.py              # Temas visibles del usuario (con nº de preguntas) y sus materiales
     admin.py              # Panel admin: CRUD temas/tests/preguntas, importación, métricas, roles, ranking
   seed.py                 # Datos demo (idempotente); se ejecuta a mano, no en el arranque
-  alembic/                # Migraciones 0001–0009 (0006: tests multi-tema; 0007: sincronización Access; 0008: índice registro_fallos; 0009: RGPD, índices y texto de PDFs)
+  alembic/                # Migraciones 0001–0010 (0006: tests multi-tema; 0007: sincronización Access; 0008: índice registro_fallos; 0009: RGPD, índices y texto de PDFs; 0010: penalización, erratas y contraseñas temporales)
   inyectar_preguntas.py   # Script para cargar preguntas desde preguntas.xlsx
-  services/               # preguntas.py, tests_util.py (nombres/orden de tests), pdf.py, ia.py, rgpd.py (privacidad y supresión de datos)
+  services/               # preguntas.py, tests_util.py (nombres/orden de tests), pdf.py, ia.py, rgpd.py (privacidad, exportación y supresión de datos), academia.py (nombre, dominio y URL del frontend por entorno)
   requirements.txt
 frontend/
   src/
     config.js             # API_BASE_URL y GOOGLE_CLIENT_ID (leen de import.meta.env)
     api.js                # apiFetch: añade Bearer y gestiona 401 (sesión en otro dispositivo)
     pages/                # Auth, Dashboard, Test, TestListado, PersonalizarTest, Repaso, MaterialTema, Admin, Privacidad (borrador), NoEncontrada (404)
-    components/           # RankingClase, ResumenIA, SelectorCurso, GraficoEvolucion, Estado, MiCuenta, AvisoPrivacidad, EnlacePrivacidad
+    components/           # RankingClase, ResumenIA, SelectorCurso, GraficoEvolucion, Estado, MiCuenta, AvisoPrivacidad, EnlacePrivacidad,
+                          # CambiarContrasena, ReportarErrata, ErratasPanel
+    utils/monitorizacion.js # Sentry del navegador (solo con VITE_SENTRY_DSN; se carga aparte)
     utils/cursos.js       # Agrupar temas por curso y recordar el curso activo
     utils/titulo.js       # useTituloPagina: «Pantalla · Academia MEGA» en la pestaña
     utils/cargaDiferida.js # React.lazy que recarga 1 vez si falta un chunk tras un despliegue
@@ -97,11 +99,15 @@ npm run lint
 - `CORS_ORIGENES_EXTRA` — orígenes extra permitidos (comas). Por defecto solo `https://mega-2-rho.vercel.app` y `localhost:5173`: **las URLs de preview de Vercel ya no pueden llamar a la API**.
 - `VERSION_PRIVACIDAD` — versión vigente de la política (por defecto `2026-11`). Cambiarla obliga a todos a aceptarla de nuevo.
 - `MAX_PDF_MB` — tamaño máximo por PDF (10). Las peticiones mayores de `MAX_PDF_MB`+2 MB se rechazan con 413.
+- `APP_NAME` / `ALLOWED_EMAIL_DOMAIN` (o `GOOGLE_HOSTED_DOMAIN`) / `FRONTEND_URL` — datos de la academia, centralizados en `services/academia.py` (por defecto Academia MEGA, `academiamega.net`, `https://mega-2-rho.vercel.app`).
+- `REGISTRO_ABIERTO` — `0` por defecto: `/api/auth/registro` devuelve 403 (ver 5e).
 
 **Frontend** (`frontend/.env`; en Vercel como Environment Variables):
 - `VITE_API_URL` — URL del backend en Render.
 - `VITE_GOOGLE_CLIENT_ID`
 - `VITE_URL_PRIVACIDAD` — opcional: URL de la política de privacidad publicada por la academia (si no, `/privacidad`).
+- `VITE_APP_NAME` / `VITE_ALLOWED_DOMAIN` — nombre y dominio que muestra la interfaz (deben coincidir con los del backend).
+- `VITE_SENTRY_DSN` / `VITE_ENTORNO` — opcional: errores del navegador a Sentry (sin datos personales; solo el id numérico del usuario).
 
 Existen `.env.example` en ambas carpetas: manténlos actualizados cuando añadas variables.
 
@@ -141,6 +147,8 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 - **Ranking por curso** (`routers/ranking.py`, `GET /api/ranking/clase?curso_id=…`, requiere sesión y acceso al curso): puntos = suma del **mejor % de aciertos de cada test del banco** del curso (0-100 por test); los personalizados no cuentan y solo aparecen alumnos (rol `estudiante`). Se calcula al vuelo desde `test_intentos` (la tabla `puntuaciones` ya no se usa). El alumno ve el top 5 y su puesto (`components/RankingClase.jsx`); el profesorado ve la lista completa (`completo=true`) en la pestaña Ranking del panel.
 - **Progreso por tema** (`routers/progreso.py`): % de aciertos según la **última respuesta a cada pregunta** (sube al corregir un fallo). `GET /api/progreso/temas` devuelve todos los temas en una petición (`{tema_id: indicador}`; sin respuestas = no aparece = 0 %); el inicio usa solo esta.
 - **Privacidad del ranking**: los alumnos ven a los compañeros como «Nombre I.» (`nombre_corto`) y no ven a quien tenga `usuarios.mostrar_en_ranking = false` (se oculta desde «Mi cuenta», `PUT /api/auth/ranking`). El staff (`completo=true`) ve nombres completos y quién está oculto. El ranking se cachea 60 s por curso en memoria (`invalidar_cache_ranking`); si hubiera varias instancias, cada una tendría su caché.
+- **Penalización en Modo Examen** (`cursos.penalizacion_examen`, 0 / 0,25 / 0,33…; la cambia el superadmin en la pestaña Cursos): la nota la calcula `/api/test/entregar` (`calcular_nota`: (aciertos − fallos × penalización) / total × 10, mínimo 0; las en blanco no restan) y se guarda en `test_intentos.nota`/`penalizacion`. Test.jsx muestra el desglose. Práctica no penaliza. Si un test mezcla cursos, manda el curso con más preguntas. **El ranking no cambia** (sigue con % de aciertos).
+- **Erratas** (`reportes_pregunta`): el alumno pulsa «⚑ Reportar un error en esta pregunta» (`POST /api/test/preguntas/{id}/reportar`, solo preguntas de sus cursos, máx. 30/día, un pendiente por alumno y pregunta). El profesorado los ve y resuelve en la pestaña «Erratas» del panel (`GET/PUT /api/admin/reportes`, por curso). Borrar una pregunta borra sus reportes (`_borrar_rastro_de_preguntas`).
 - **Repaso** (`/api/repaso/pendientes`): una carta por pregunta (con `veces` = fallos pendientes) en una sola consulta; `/api/repaso/completar` recibe `pregunta_id` y marca todos sus fallos pendientes.
 - **Varios cursos**: el Dashboard muestra pestañas de curso si el alumno tiene más de uno (se recuerda el último en `localStorage`).
 - **Driver de BD**: `models.normalizar_url_bd` fuerza `postgresql+psycopg2://` porque SQLAlchemy 2.1 usa psycopg 3 por defecto y no está instalado.
@@ -157,11 +165,14 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 ## 5e. RGPD y seguridad (nov. 2026)
 
 - **Aceptación de la política**: `/api/auth/me` devuelve `debe_aceptar_privacidad`; el front muestra `AvisoPrivacidad` (bloqueante) hasta `POST /api/auth/privacidad/aceptar`, que guarda fecha y `VERSION_PRIVACIDAD`. `pages/Privacidad.jsx` es un **borrador** con datos entre corchetes: la academia debe revisarlo con su asesor legal.
-- **Acceso/portabilidad**: no hay descarga en la plataforma (se retiró a petición de la academia); se solicita a secretaría.
+- **Acceso/portabilidad**: el alumno no descarga nada; lo pide a secretaría y el **superadmin** descarga el JSON desde Usuarios → «⬇ Datos» (`GET /api/admin/usuarios/{id}/datos`, `services/rgpd.exportar_datos`: perfil, matrículas, progreso por tema, intentos con nota, respuestas, fallos, erratas y uso de IA).
 - **Supresión**: solo el superadmin, `DELETE /api/admin/usuarios/{id}?confirmar_email=…` (hay que escribir el correo; no puede borrarse a sí mismo ni al último superadmin). Borra respuestas, fallos, intentos, uso de IA, matrículas del Access y el usuario (`services/rgpd.suprimir_usuario`). Si el alumno sigue en el Access, se le volverá a matricular al entrar.
 - **Conexiones a BD**: `get_current_user` hace `commit` al terminar (`_liberar_conexion`) para no retener la conexión mientras espera el endpoint; sin esto, con 200 usuarios a la vez el pool se agotaba (errores 500). No quitarlo.
 - **Cabeceras y límites** (`main.py`): HSTS, nosniff, `X-Frame-Options: DENY`, `Referrer-Policy`; 413 por tamaño; CORS cerrado (`allow_credentials=False`, sin regex); `exigir_tls` añade `sslmode=require` a BD remotas. Los esquemas Pydantic limitan longitudes. Los PDF se validan por cabecera `%PDF` y se sirven siempre como `application/pdf`.
 - **Texto de los PDF**: `materiales_tema.texto` se extrae al subir (o la primera vez que se resume) y se reutiliza; `""` = PDF escaneado sin texto.
+- **Registro cerrado y contraseñas temporales (nov. 2026)**: `/api/auth/registro` está cerrado (`REGISTRO_ABIERTO=0`) porque no verifica el buzón y cualquiera podía registrar antes que él el correo de un profesor de `PROFESOR_EMAILS`. El superadmin da de alta al profesorado (`POST /api/admin/usuarios`) o genera una contraseña temporal (`POST /api/admin/usuarios/{id}/contrasena-temporal`, cierra sus sesiones); se muestra UNA vez. `usuarios.debe_cambiar_contrasena` obliga a cambiarla al entrar (`CambiarContrasena.jsx`, `POST /api/auth/cambiar-contrasena`). Política: 10 caracteres con letras y números (`validar_contrasena`). Los alumnos siguen solo con Google; las cuentas demo y de `CUENTAS_PRUEBA_EMAILS` siguen funcionando con contraseña.
+- **Fechas**: `models.DateTime` es un `TypeDecorator` que guarda UTC sin zona (como siempre, sin migración) y la devuelve con zona UTC, así el JSON lleva `+00:00` y el navegador la pasa bien a hora de España. Usar `models.ahora_utc()`, nunca `datetime.utcnow()`.
+- **IDOR corregidos (auditoría 3)**: `POST /api/test/fallo` comprueba que la pregunta sea de un curso del alumno (antes permitía leer preguntas ajenas vía el repaso) y `/api/test/listado-progreso` sin `tema_id` solo lista tests de sus cursos.
 - **Inicio (UX)**: en el móvil, barra inferior Estudiar / Repaso / Clase (una sección cada vez); en escritorio se ve todo, separando «Tu progreso personal · solo lo ves tú» y «Competición de la clase». Los temas se muestran como tarjetas (2 columnas en escritorio), como antes.
 
 ## 6. Convenciones de código
@@ -179,7 +190,7 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 
 **✅ Ya resueltos:**
 - **Gestión / panel de administración**: roles `alumno`/`profesor`/`admin` (`usuarios.rol`), panel en `/admin` (solo staff) con CRUD de temas/tests/preguntas, importación CSV/XLSX, gestión de roles (solo admin) y limpieza del ranking demo. Métricas: alumnos activos (7d), progreso por tema, preguntas más falladas y uso de IA. Sentry opcional (`SENTRY_DSN`) y registro de uso de Gemini (`ia_llamadas`).
-- **Acceso email+contraseña y Google** (OAuth2 con selector de cuenta forzado): ambas vías restringidas a `@academiamega.net`. El email+contraseña permite crear un admin (vía `ADMIN_EMAILS`) sin depender de una cuenta de Google real — útil porque el 2FA obligatorio del Workspace bloqueaba la cuenta de admin. El registro por contraseña no verifica el buzón (deuda de seguridad conocida).
+- **Acceso email+contraseña y Google** (OAuth2 con selector de cuenta forzado): ambas vías restringidas a `@academiamega.net`. El email+contraseña permite entrar a profesores y admins sin depender de una cuenta de Google real — útil porque el 2FA obligatorio del Workspace bloqueaba la cuenta de admin. El registro público se cerró (nov. 2026): las cuentas las crea el superadmin con contraseña temporal.
 - **`respuesta_correcta`**: guarda las letras correctas ordenadas y sin separador (`"A"` o, con varias correctas, `"AC"`). La traducción letras↔texto vive en un único sitio, `services/preguntas.py` (`letras_correctas`/`textos_correctos`/`normalizar_respuesta`), usado por el panel, `main.py` (repaso) y `routers/progreso_test.py`. Tolera datos antiguos (una letra o el texto completo). Cubierto por tests. En el test del alumno una pregunta con varias correctas se acierta solo si el conjunto marcado coincide exactamente.
 - **Carga diferida**: `Test`, `Admin` (en `App.jsx`) y `ResumenIA` (en `Dashboard.jsx`) se cargan con `cargaDiferida` + `Suspense`; el bundle inicial pasó de ~509 KB a ~280 KB.
 - **Motivo de cierre de sesión**: los 401 llevan la cabecera `X-Motivo-Sesion` (`caducada` | `otro_dispositivo` | `cerrada`, expuesta en CORS); `api.js` redirige a `/login?motivo=sesion_…` y `Auth.jsx` muestra el aviso correspondiente.
@@ -231,6 +242,8 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 
 **Al desplegar esta fase** (BD de Neon ya existente): ejecutar `alembic upgrade head` para aplicar la migración `0002` (columna `rol` + tabla `ia_llamadas`), y definir `ADMIN_EMAILS` con tu correo para tener el primer administrador.
 
+**Actualización nov. 2026 (3)**: aplicar la `0010` (penalización, erratas, contraseñas temporales) pegando el contenido de `sql_neon/0010_penalizacion_erratas_contrasenas.sql` en el SQL Editor de Neon.
+
 **Actualización nov. 2026 (2)**: aplicar la `0009` (RGPD, índices, texto de PDFs) pegando el contenido de `sql_neon/0009_rgpd_indices_texto_pdf.sql` en el SQL Editor de Neon.
 
 **Actualización nov. 2026**: aplicar la `0008` (índice). Sin Python local, pegar `sql_neon/0008_indice_registro_fallos.sql` en el SQL Editor de Neon.
@@ -246,7 +259,7 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 - **Frontend → Vercel**: build `npm run build`, variables `VITE_*` en el panel. Cada push a `main` despliega.
 - **Backend → Render**: start command tipo `gunicorn main:app -k uvicorn.workers.UvicornWorker` (o `uvicorn main:app` en desarrollo), variables de entorno en el panel. Hoy no hay `Procfile`/`render.yaml` — considerar añadirlo.
 - **DB → Neon**: usar la cadena **pooled** en `DATABASE_URL`.
-- **CORS** (`main.py`): `ORIGENES_PERMITIDOS` = dominio de producción de Vercel + localhost:5173 + `CORS_ORIGENES_EXTRA`. Al cambiar de dominio, añadirlo a esa variable en Render.
+- **CORS** (`main.py`): `ORIGENES_PERMITIDOS` = `FRONTEND_URL` (producción de Vercel) + localhost:5173 + `CORS_ORIGENES_EXTRA`. Al cambiar de dominio, añadirlo a esa variable en Render.
 
 ---
 

@@ -1,8 +1,32 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime, Table, LargeBinary, UniqueConstraint, Index, Text, false, true
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime as _DateTimeSA, Float, Table, LargeBinary, UniqueConstraint, Index, Text, false, true, TypeDecorator
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def ahora_utc() -> datetime:
+    """Instante actual en UTC y CON zona horaria (sustituye a datetime.utcnow(), obsoleto)."""
+    return datetime.now(timezone.utc)
+
+
+class DateTime(TypeDecorator):
+    """Fecha-hora guardada en UTC (columna `timestamp without time zone`, como siempre:
+    no hace falta migración) y devuelta CON zona UTC. Así al convertirla a JSON sale
+    «2026-11-30T17:56:00+00:00» y el navegador la pasa bien a la hora de España
+    (antes salía sin zona y se interpretaba como hora local: 1-2 h de desfase)."""
+    impl = _DateTimeSA
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value
 
 load_dotenv()
 
@@ -76,6 +100,9 @@ class Curso(Base):
     id = Column(Integer, primary_key=True, index=True)
     nombre = Column(String, nullable=False, index=True)
     descripcion = Column(String, nullable=True)
+    # Penalización por cada fallo en MODO EXAMEN (0 = sin penalización, 0.25, 0.33…).
+    # Las preguntas en blanco no penalizan. Migración 0010.
+    penalizacion_examen = Column(Float, nullable=False, default=0.0, server_default="0")
 
     temas = relationship("Tema", back_populates="curso")
 
@@ -114,7 +141,7 @@ class MaterialTema(Base):
     tipo_mime = Column(String, nullable=True)
     tamano_bytes = Column(Integer, nullable=True)
     contenido = Column(LargeBinary, nullable=False)
-    fecha_subida = Column(DateTime, default=datetime.utcnow)
+    fecha_subida = Column(DateTime, default=ahora_utc)
     # Texto extraído del PDF (se guarda al subirlo o la primera vez que se resume),
     # para no volver a procesar el PDF en cada resumen. Migración 0009.
     texto = Column(Text, nullable=True)
@@ -196,6 +223,8 @@ class Usuario(Base):
     privacidad_aceptada_en = Column(DateTime, nullable=True)
     privacidad_version = Column(String(20), nullable=True)
     mostrar_en_ranking = Column(Boolean, nullable=False, default=True, server_default=true())
+    # Contraseña temporal puesta por el superadmin: hay que cambiarla al entrar (0010)
+    debe_cambiar_contrasena = Column(Boolean, nullable=False, default=False, server_default=false())
 
     # Cursos que gestiona (si es admin) o en los que está matriculado (si es estudiante)
     cursos = relationship("Curso", secondary=usuario_cursos, backref="usuarios")
@@ -241,7 +270,7 @@ class TestIntento(Base):
     id = Column(Integer, primary_key=True, index=True)
     alumno_id = Column(Integer, index=True) # Quién lo hizo
     test_plantilla_id = Column(Integer, index=True) # Qué test hizo
-    fecha_intento = Column(DateTime, default=datetime.utcnow) # Cuándo lo hizo
+    fecha_intento = Column(DateTime, default=ahora_utc) # Cuándo lo hizo
     fallos_ultimo = Column(Integer) # Cuántos fallos tuvo en ESTE intento
     # Nº de preguntas de ESTE intento (en tests personalizados no hay plantilla).
     total_preguntas = Column(Integer, nullable=True)
@@ -249,6 +278,10 @@ class TestIntento(Base):
     modo = Column(String, nullable=True)
     # True si el test lo configuró el propio alumno ("Personaliza tu test")
     personalizado = Column(Boolean, nullable=True, default=False)
+    # Nota /10 calculada por el servidor y penalización por fallo aplicada (0010).
+    # None en intentos antiguos.
+    nota = Column(Float, nullable=True)
+    penalizacion = Column(Float, nullable=True)
 
 # --- SINCRONIZACIÓN CON EL ACCESS DE LA ACADEMIA ---
 
@@ -264,14 +297,14 @@ class MatriculaAccess(Base):
     curso_id = Column(Integer, ForeignKey("cursos.id", ondelete="CASCADE"), nullable=False, index=True)
     access_id = Column(String, nullable=True)                # nº de alumno en el Access
     nombre = Column(String, nullable=True)
-    fecha_sync = Column(DateTime, default=datetime.utcnow)
+    fecha_sync = Column(DateTime, default=ahora_utc)
 
 # Histórico de sincronizaciones (quién, cuándo y qué cambió)
 class SincronizacionAccess(Base):
     __tablename__ = "sincronizaciones_access"
 
     id = Column(Integer, primary_key=True, index=True)
-    fecha = Column(DateTime, default=datetime.utcnow, index=True)
+    fecha = Column(DateTime, default=ahora_utc, index=True)
     usuario_id = Column(Integer, nullable=True)
     archivo = Column(String, nullable=True)
     alumnos = Column(Integer, default=0)
@@ -288,9 +321,29 @@ class IALlamada(Base):
     usuario_id = Column(Integer, index=True)
     tipo = Column(String) # "resumen" (histórico: "esquema")
     tokens_totales = Column(Integer, nullable=True) # Si la respuesta de Gemini reporta uso de tokens
-    fecha = Column(DateTime, default=datetime.utcnow, index=True)
+    fecha = Column(DateTime, default=ahora_utc, index=True)
 
 # El esquema de la base de datos lo gestiona Alembic (ver carpeta `alembic/`).
 # Ejecuta `alembic upgrade head` para crear/actualizar las tablas.
 # (Antes aquí se hacía `Base.metadata.create_all(bind=engine)`, que se ha retirado
 # para tener una única fuente de verdad del esquema y migraciones versionadas.)
+
+# --- REPORTES DE ERRATAS ---
+# Un alumno avisa de que una pregunta tiene un error. El profesorado de ese curso
+# los revisa en el panel y los marca como resueltos (migración 0010).
+TIPOS_REPORTE = ("respuesta_incorrecta", "normativa_desactualizada", "errata", "otro")
+
+
+class ReportePregunta(Base):
+    __tablename__ = "reportes_pregunta"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pregunta_id = Column(Integer, ForeignKey("preguntas.id", ondelete="CASCADE"), nullable=False, index=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True, index=True)
+    tipo = Column(String(40), nullable=False, default="errata")
+    comentario = Column(String(1000), nullable=True)
+    resuelto = Column(Boolean, nullable=False, default=False, server_default=false(), index=True)
+    fecha = Column(DateTime, default=ahora_utc, index=True)
+    resuelto_por = Column(Integer, ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
+    fecha_resolucion = Column(DateTime, nullable=True)
+    nota_resolucion = Column(String(1000), nullable=True)

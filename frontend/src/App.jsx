@@ -11,6 +11,7 @@ import PersonalizarTest from './pages/PersonalizarTest';
 import NoEncontrada from './pages/NoEncontrada';
 import Privacidad from './pages/Privacidad';
 import AvisoPrivacidad from './components/AvisoPrivacidad';
+import CambiarContrasenaObligatorio from './components/CambiarContrasena';
 import ErrorBoundary from './components/ErrorBoundary';
 
 import { AuthProvider, useAuth } from './auth/AuthContext';
@@ -40,6 +41,9 @@ function RutaProtegida({ children }) {
     return <Navigate to="/login" replace />;
   }
   // RGPD: hasta aceptar la política de privacidad vigente no se entra
+  if (usuario.debe_cambiar_contrasena) {
+    return <CambiarContrasenaObligatorio />;
+  }
   if (usuario.debe_aceptar_privacidad) {
     return <AvisoPrivacidad />;
   }
@@ -62,6 +66,9 @@ function RutaStaff({ children }) {
   }
   if (usuario.rol !== 'admin' && usuario.rol !== 'superadmin') {
     return <Navigate to="/" replace />;
+  }
+  if (usuario.debe_cambiar_contrasena) {
+    return <CambiarContrasenaObligatorio />;
   }
   if (usuario.debe_aceptar_privacidad) {
     return <AvisoPrivacidad />;

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { apiFetch } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import EnlacePrivacidad from './EnlacePrivacidad';
+import { FormularioContrasena } from './CambiarContrasena';
 
 // «Mi cuenta»: datos básicos, aparecer o no en el ranking y cómo solicitar la
 // eliminación (RGPD).
@@ -9,6 +10,7 @@ export default function MiCuenta({ onCerrar }) {
   const { usuario, recargar } = useAuth();
   const [guardando, setGuardando] = useState(false);
   const [aviso, setAviso] = useState('');
+  const [verContrasena, setVerContrasena] = useState(false);
 
   const cambiarRanking = async (visible) => {
     setGuardando(true);
@@ -55,6 +57,23 @@ export default function MiCuenta({ onCerrar }) {
               <input type="checkbox" role="switch" checked={visible} disabled={guardando}
                 onChange={(e) => cambiarRanking(e.target.checked)} className="w-5 h-5 accent-orange-500" />
             </label>
+          </section>
+        )}
+
+        {usuario?.tiene_contrasena && (
+          <section className="mt-4 p-4 rounded-2xl bg-gray-50 border border-gray-100">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-semibold text-gray-700 text-sm">🔑 Contraseña</h3>
+              <button onClick={() => setVerContrasena((v) => !v)} aria-expanded={verContrasena}
+                className="text-sm text-orange-600 font-medium hover:underline cursor-pointer">
+                {verContrasena ? 'Cancelar' : 'Cambiar'}
+              </button>
+            </div>
+            {verContrasena && (
+              <div className="mt-3">
+                <FormularioContrasena onHecho={() => { setVerContrasena(false); setAviso('Contraseña cambiada.'); }} />
+              </div>
+            )}
           </section>
         )}
 

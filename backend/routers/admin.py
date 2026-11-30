@@ -9,7 +9,8 @@ Roles:
 """
 import io
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
+from models import ahora_utc
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from fastapi.responses import StreamingResponse
@@ -30,8 +31,11 @@ from models import (
     RespuestaAlumno,
     TestIntento,
     IALlamada,
+    ReportePregunta,
 )
-from schemas import CursoIn, CursosUsuarioUpdate, TemaIn, TestPlantillaIn, PreguntaIn, RolUpdate
+from schemas import (
+    CursoIn, CursosUsuarioUpdate, TemaIn, TestPlantillaIn, PreguntaIn, RolUpdate, UsuarioNuevo, ReporteResolver,
+)
 from routers.auth import (
     require_gestor,
     require_superadmin,
@@ -39,7 +43,13 @@ from routers.auth import (
     cursos_permitidos_ids,
     verificar_acceso_curso,
     ROLES_VALIDOS,
+    ROL_ESTUDIANTE,
+    _validar_dominio_academia,
+    _alumno_puede_usar_contrasena,
+    generar_contrasena_temporal,
+    get_password_hash,
 )
+from services.rgpd import exportar_datos
 from services.preguntas import normalizar_respuesta, letras_correctas
 from services.tests_util import normalizar_nombre_test, clave_orden_natural
 from services.importar_preguntas import (
@@ -61,6 +71,7 @@ def _borrar_rastro_de_preguntas(db: Session, pregunta_ids) -> None:
         return
     db.query(RespuestaAlumno).filter(RespuestaAlumno.pregunta_id.in_(ids)).delete(synchronize_session=False)
     db.query(RegistroFallo).filter(RegistroFallo.pregunta_id.in_(ids)).delete(synchronize_session=False)
+    db.query(ReportePregunta).filter(ReportePregunta.pregunta_id.in_(ids)).delete(synchronize_session=False)
 
 def _tema_o_404(db: Session, tema_id: int) -> Tema:
     tema = db.query(Tema).filter(Tema.id == tema_id).first()
@@ -113,7 +124,8 @@ def listar_cursos(usuario: Usuario = Depends(require_gestor), db: Session = Depe
 
 @router.post("/cursos")
 def crear_curso(datos: CursoIn, _: Usuario = Depends(require_superadmin), db: Session = Depends(get_db)):
-    curso = Curso(nombre=datos.nombre.strip(), descripcion=(datos.descripcion or "").strip() or None)
+    curso = Curso(nombre=datos.nombre.strip(), descripcion=(datos.descripcion or "").strip() or None,
+                  penalizacion_examen=datos.penalizacion_examen or 0.0)
     db.add(curso)
     db.commit()
     db.refresh(curso)
@@ -126,6 +138,8 @@ def editar_curso(curso_id: int, datos: CursoIn, _: Usuario = Depends(require_sup
         raise HTTPException(status_code=404, detail="Curso no encontrado")
     curso.nombre = datos.nombre.strip()
     curso.descripcion = (datos.descripcion or "").strip() or None
+    if datos.penalizacion_examen is not None:
+        curso.penalizacion_examen = round(float(datos.penalizacion_examen), 4)
     db.commit()
     db.refresh(curso)
     return curso
@@ -710,8 +724,8 @@ async def importar_preguntas(
 # ==========================================
 @router.get("/metricas")
 def obtener_metricas(usuario: Usuario = Depends(require_gestor), db: Session = Depends(get_db)):
-    hace_7d = datetime.utcnow() - timedelta(days=7)
-    hoy = datetime.utcnow().date()
+    hace_7d = ahora_utc() - timedelta(days=7)
+    hoy = ahora_utc().date()
 
     temas_ok = _temas_permitidos_ids(db, usuario)
     tests_ok = _tests_permitidos_ids(db, usuario)
@@ -812,6 +826,8 @@ def listar_usuarios(_: Usuario = Depends(require_superadmin), db: Session = Depe
             "email": u.email,
             "rol": u.rol,
             "gestionado_access": bool(u.gestionado_access),
+            "tiene_contrasena": bool(u.hashed_password),
+            "debe_cambiar_contrasena": bool(u.debe_cambiar_contrasena),
             "privacidad_aceptada_en": u.privacidad_aceptada_en.isoformat() if u.privacidad_aceptada_en else None,
             "cursos": [{"id": c.id, "nombre": c.nombre} for c in u.cursos],
         }
@@ -886,3 +902,144 @@ def asignar_cursos(
         "rol": usuario.rol,
         "cursos": [{"id": c.id, "nombre": c.nombre} for c in usuario.cursos],
     }
+
+
+def _puede_tener_contrasena(rol: str, email: str) -> bool:
+    """Profesorado y dirección entran con contraseña; los alumnos solo con Google,
+    salvo las cuentas de demo y de prueba (CUENTAS_PRUEBA_EMAILS)."""
+    return rol != ROL_ESTUDIANTE or _alumno_puede_usar_contrasena(email)
+
+
+@router.post("/usuarios")
+def crear_usuario_con_contrasena(
+    datos: UsuarioNuevo,
+    admin: Usuario = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    """Alta de profesorado (o dirección / cuentas de prueba) con una contraseña TEMPORAL
+    que se muestra una sola vez y que el usuario debe cambiar al entrar."""
+    email = datos.email.strip().lower()
+    _validar_dominio_academia(email)
+    if datos.rol not in ROLES_VALIDOS:
+        raise HTTPException(status_code=400, detail=f"Rol no válido. Usa uno de: {', '.join(ROLES_VALIDOS)}")
+    if not _puede_tener_contrasena(datos.rol, email):
+        raise HTTPException(status_code=400, detail="Los alumnos entran con Google; no se les crea contraseña.")
+    if db.query(Usuario).filter(func.lower(Usuario.email) == email).first():
+        raise HTTPException(status_code=400, detail="Ya existe una cuenta con ese correo. Usa «Contraseña temporal» en su fila.")
+    cursos = db.query(Curso).filter(Curso.id.in_(datos.curso_ids or [-1])).all()
+    temporal = generar_contrasena_temporal()
+    usuario = Usuario(
+        nombre=datos.nombre.strip(), email=email, rol=datos.rol,
+        hashed_password=get_password_hash(temporal), debe_cambiar_contrasena=True, cursos=cursos,
+    )
+    db.add(usuario)
+    db.commit()
+    print(f"ALTA: {admin.email} ha creado la cuenta {email} ({datos.rol})")
+    return {"id": usuario.id, "email": email, "rol": usuario.rol, "contrasena_temporal": temporal}
+
+
+@router.post("/usuarios/{usuario_id}/contrasena-temporal")
+def restablecer_contrasena(
+    usuario_id: int,
+    admin: Usuario = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    """Genera una contraseña temporal nueva (p. ej. si un profesor olvidó la suya).
+    Cierra sus sesiones abiertas y le obliga a cambiarla al entrar."""
+    usuario = db.get(Usuario, usuario_id)
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if usuario.id == admin.id:
+        raise HTTPException(status_code=400, detail="Para tu propia cuenta usa «Mi cuenta» → Cambiar contraseña.")
+    if not _puede_tener_contrasena(usuario.rol, usuario.email):
+        raise HTTPException(status_code=400, detail="Los alumnos entran con Google; no tienen contraseña.")
+    temporal = generar_contrasena_temporal()
+    usuario.hashed_password = get_password_hash(temporal)
+    usuario.debe_cambiar_contrasena = True
+    usuario.sesion_id = None   # cierra la sesión que tuviera abierta
+    db.commit()
+    print(f"CONTRASEÑA: {admin.email} ha generado una contraseña temporal para {usuario.email}")
+    return {"id": usuario.id, "email": usuario.email, "contrasena_temporal": temporal}
+
+
+@router.get("/usuarios/{usuario_id}/datos")
+def exportar_datos_usuario(
+    usuario_id: int,
+    admin: Usuario = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    """Derecho de acceso / portabilidad (RGPD art. 15 y 20): la academia descarga, a
+    petición del alumno, todo lo que la plataforma guarda de él, en JSON."""
+    from fastapi.responses import JSONResponse
+    usuario = db.get(Usuario, usuario_id)
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    print(f"RGPD: {admin.email} ha exportado los datos de {usuario.email}")
+    nombre = "".join(c if c.isalnum() else "_" for c in usuario.email.split("@")[0])
+    return JSONResponse(
+        exportar_datos(db, usuario),
+        headers={"Content-Disposition": f'attachment; filename="datos_{nombre}.json"'},
+    )
+
+
+# ==========================================
+# REPORTES DE ERRATAS (profesorado de cada curso)
+# ==========================================
+@router.get("/reportes")
+def listar_reportes(
+    estado: str = Query("pendientes", pattern="^(pendientes|resueltos|todos)$"),
+    usuario: Usuario = Depends(require_gestor),
+    db: Session = Depends(get_db),
+):
+    """Reportes de erratas de las preguntas de tus cursos (más recientes primero)."""
+    q = (db.query(ReportePregunta, Pregunta, Tema)
+         .join(Pregunta, Pregunta.id == ReportePregunta.pregunta_id)
+         .outerjoin(Tema, Tema.id == Pregunta.tema_id))
+    permitidos = _temas_permitidos_ids(db, usuario)
+    if permitidos is not None:
+        q = q.filter(Pregunta.tema_id.in_(permitidos or [-1]))
+    if estado == "pendientes":
+        q = q.filter(ReportePregunta.resuelto.is_(False))
+    elif estado == "resueltos":
+        q = q.filter(ReportePregunta.resuelto.is_(True))
+    filas = q.order_by(ReportePregunta.id.desc()).limit(500).all()
+    autores = {u.id: u.nombre for u in db.query(Usuario).filter(
+        Usuario.id.in_({r.usuario_id for r, _, _ in filas if r.usuario_id} or {-1})).all()}
+    tests = {t.id: t.numero_test for t in db.query(TestPlantilla).filter(
+        TestPlantilla.id.in_({p.test_plantilla_id for _, p, _ in filas if p.test_plantilla_id} or {-1})).all()}
+    return [
+        {
+            "id": r.id,
+            "tipo": r.tipo,
+            "comentario": r.comentario,
+            "fecha": r.fecha,
+            "resuelto": bool(r.resuelto),
+            "fecha_resolucion": r.fecha_resolucion,
+            "nota_resolucion": r.nota_resolucion,
+            "alumno": autores.get(r.usuario_id),
+            "pregunta": _pregunta_dict(p),
+            "tema": t.nombre if t else None,
+            "test": tests.get(p.test_plantilla_id),
+        }
+        for r, p, t in filas
+    ]
+
+
+@router.put("/reportes/{reporte_id}")
+def resolver_reporte(
+    reporte_id: int,
+    datos: ReporteResolver,
+    usuario: Usuario = Depends(require_gestor),
+    db: Session = Depends(get_db),
+):
+    reporte = db.get(ReportePregunta, reporte_id)
+    if not reporte:
+        raise HTTPException(status_code=404, detail="Reporte no encontrado")
+    pregunta = db.get(Pregunta, reporte.pregunta_id)
+    verificar_acceso_curso(usuario, _curso_id_de_tema(db, pregunta.tema_id) if pregunta else None)
+    reporte.resuelto = bool(datos.resuelto)
+    reporte.resuelto_por = usuario.id if datos.resuelto else None
+    reporte.fecha_resolucion = ahora_utc() if datos.resuelto else None
+    reporte.nota_resolucion = (datos.nota or "").strip() or None
+    db.commit()
+    return {"id": reporte.id, "resuelto": reporte.resuelto}

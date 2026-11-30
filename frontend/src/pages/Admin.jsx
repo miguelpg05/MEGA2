@@ -4,7 +4,9 @@ import { apiFetch, apiJson } from '../api';
 import { Cargando, MensajeError } from '../components/Estado';
 import { useAuth } from '../auth/AuthContext';
 import SincronizacionAccess from '../components/SincronizacionAccess';
+import ErratasSection from '../components/ErratasPanel';
 import { useTituloPagina } from '../utils/titulo';
+import { DOMINIO_PERMITIDO } from '../config';
 
 // Etiquetas legibles de los roles
 const ETIQUETA_ROL = {
@@ -129,6 +131,17 @@ function CursosSection() {
     } catch (err) { setAviso(err.message); }
   };
 
+  const cambiarPenalizacion = async (c, valor) => {
+    setAviso('');
+    try {
+      await apiJson(`/api/admin/cursos/${c.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ nombre: c.nombre, descripcion: c.descripcion, penalizacion_examen: Number(valor) }),
+      });
+      cargar();
+    } catch (err) { setAviso(err.message); }
+  };
+
   const borrar = async (id) => {
     if (!window.confirm('¿Eliminar este curso?')) return;
     try { await apiJson(`/api/admin/cursos/${id}`, { method: 'DELETE' }); cargar(); }
@@ -152,12 +165,23 @@ function CursosSection() {
       <div className="bg-white border border-gray-100 rounded-2xl shadow-sm divide-y divide-gray-100">
         {cursos.length === 0 ? <p className="p-5 text-sm text-gray-400">No hay cursos todavía. Crea el primero arriba.</p> :
           cursos.map((c) => (
-            <div key={c.id} className="p-4 flex justify-between items-center gap-3">
+            <div key={c.id} className="p-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
               <div className="min-w-0">
                 <p className="font-medium text-gray-800 truncate">{c.nombre}</p>
                 <p className="text-xs text-gray-400 truncate">ID {c.id}{c.descripcion ? ` · ${c.descripcion}` : ''}</p>
               </div>
-              <button onClick={() => borrar(c.id)} className="shrink-0 text-sm text-red-600 hover:bg-red-50 px-3 py-1.5 rounded-lg cursor-pointer">Eliminar</button>
+              <div className="shrink-0 flex flex-wrap items-center gap-2">
+                <label className="text-xs text-gray-500 flex items-center gap-2">
+                  Penalización por fallo (examen)
+                  <select value={String(c.penalizacion_examen ?? 0)} onChange={(e) => cambiarPenalizacion(c, e.target.value)}
+                    className="px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-orange-500">
+                    {[...new Set([0, 0.25, 0.33, 0.5, 1, Number(c.penalizacion_examen ?? 0)])].sort((a, b) => a - b).map((v) => (
+                      <option key={v} value={String(v)}>{v === 0 ? 'Sin penalización' : `−${String(v).replace('.', ',')}`}</option>
+                    ))}
+                  </select>
+                </label>
+                <button onClick={() => borrar(c.id)} className="text-sm text-red-600 hover:bg-red-50 px-3 py-1.5 rounded-lg cursor-pointer">Eliminar</button>
+              </div>
             </div>
           ))}
       </div>
@@ -833,6 +857,9 @@ function UsuariosSection() {
   const [borrando, setBorrando] = useState(null);   // usuario cuya eliminación se confirma
   const [emailConfirmacion, setEmailConfirmacion] = useState('');
   const [filtro, setFiltro] = useState('');
+  const [temporal, setTemporal] = useState(null);   // { email, contrasena } a mostrar UNA vez
+  const [verAlta, setVerAlta] = useState(false);
+  const [alta, setAlta] = useState({ nombre: '', email: '', rol: 'admin', curso_ids: [] });
   const { usuario: yo } = useAuth();
 
   const cargar = useCallback(() => {
@@ -871,6 +898,51 @@ function UsuariosSection() {
     } catch (err) { setAviso(err.message); }
   };
 
+  // Alta de profesorado con contraseña temporal (el registro público está cerrado)
+  const crearCuenta = async (e) => {
+    e.preventDefault();
+    setAviso('');
+    try {
+      const res = await apiJson('/api/admin/usuarios', { method: 'POST', body: JSON.stringify(alta), reintentar: false });
+      setTemporal({ email: res.email, contrasena: res.contrasena_temporal, nueva: true });
+      setAlta({ nombre: '', email: '', rol: 'admin', curso_ids: [] });
+      setVerAlta(false);
+      cargar();
+    } catch (err) { setAviso(err.message); }
+  };
+
+  const contrasenaTemporal = async (u) => {
+    if (!window.confirm(`¿Generar una contraseña temporal para ${u.email}? La actual dejará de funcionar y se cerrará su sesión.`)) return;
+    setAviso('');
+    try {
+      const res = await apiJson(`/api/admin/usuarios/${u.id}/contrasena-temporal`, { method: 'POST', reintentar: false });
+      setTemporal({ email: res.email, contrasena: res.contrasena_temporal });
+      cargar();
+    } catch (err) { setAviso(err.message); }
+  };
+
+  // RGPD (acceso / portabilidad): descarga de todos sus datos en JSON
+  const descargarDatos = async (u) => {
+    setAviso('');
+    try {
+      const r = await apiFetch(`/api/admin/usuarios/${u.id}/datos`);
+      if (!r.ok) throw new Error('No se pudieron descargar sus datos.');
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `datos_${(u.email || 'usuario').split('@')[0]}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) { setAviso(err.message); }
+  };
+
+  const copiar = async (texto) => {
+    try { await navigator.clipboard.writeText(texto); setAviso('Contraseña copiada.'); }
+    catch { setAviso('No se pudo copiar: selecciónala y cópiala a mano.'); }
+  };
+
   if (cargando) return <Cargando texto="Cargando usuarios..." className="py-12" />;
   if (error) return <MensajeError texto="No se pudieron cargar los usuarios." onReintentar={reintentar} />;
 
@@ -888,6 +960,58 @@ function UsuariosSection() {
         sustituirá en la siguiente sincronización o cuando vuelvan a entrar.
       </p>
       {aviso && <p role="status" className="text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded-xl px-4 py-2">{aviso}</p>}
+
+      <div className="bg-white border border-gray-100 rounded-2xl shadow-sm">
+        <button onClick={() => setVerAlta((v) => !v)} aria-expanded={verAlta}
+          className="w-full p-4 flex justify-between items-center text-left cursor-pointer">
+          <span className="font-medium text-gray-800">＋ Dar de alta a un profesor (con contraseña)</span>
+          <span className="text-gray-400 text-sm">{verAlta ? '▲' : '▼'}</span>
+        </button>
+        {verAlta && (
+          <form onSubmit={crearCuenta} className="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input required value={alta.nombre} onChange={(e) => setAlta({ ...alta, nombre: e.target.value })} placeholder="Nombre y apellidos"
+              className="px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-orange-500" />
+            <input required type="email" value={alta.email} onChange={(e) => setAlta({ ...alta, email: e.target.value })} placeholder={`correo@${DOMINIO_PERMITIDO}`}
+              className="px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-orange-500" />
+            <select value={alta.rol} onChange={(e) => setAlta({ ...alta, rol: e.target.value })}
+              className="px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-orange-500">
+              <option value="admin">{ETIQUETA_ROL.admin}</option>
+              <option value="superadmin">{ETIQUETA_ROL.superadmin}</option>
+              <option value="estudiante">Estudiante (solo cuentas de prueba/demo)</option>
+            </select>
+            <select multiple value={alta.curso_ids.map(String)} title="Ctrl/Cmd + clic para seleccionar varios"
+              onChange={(e) => setAlta({ ...alta, curso_ids: Array.from(e.target.selectedOptions).map((o) => Number(o.value)) })}
+              size={Math.min(Math.max(cursos.length, 2), 4)}
+              className="px-3 py-1.5 rounded-xl bg-gray-50 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-orange-500">
+              {cursos.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+            </select>
+            <p className="sm:col-span-2 text-xs text-gray-500">
+              Se genera una <strong>contraseña temporal</strong> que verás una sola vez: pásasela al profesor por un canal privado.
+              Al entrar por primera vez tendrá que cambiarla.
+            </p>
+            <button className="sm:col-span-2 px-5 py-2 bg-orange-500 hover:bg-orange-600 text-white font-medium rounded-xl cursor-pointer">Crear cuenta</button>
+          </form>
+        )}
+      </div>
+
+      {temporal && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="titulo-temporal">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-xl">
+            <h3 id="titulo-temporal" className="text-lg font-bold text-gray-800">
+              {temporal.nueva ? 'Cuenta creada' : 'Contraseña temporal generada'}
+            </h3>
+            <p className="text-sm text-gray-600 mt-2">Contraseña temporal de <strong className="break-all">{temporal.email}</strong>:</p>
+            <p className="mt-3 font-mono text-xl tracking-wider text-center bg-gray-50 border border-gray-200 rounded-xl py-3 select-all">{temporal.contrasena}</p>
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-3">
+              Apúntala ahora: no se volverá a mostrar. Envíasela por un canal privado; al entrar tendrá que cambiarla.
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row gap-3 mt-5">
+              <button onClick={() => setTemporal(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-600 font-medium cursor-pointer">Cerrar</button>
+              <button onClick={() => copiar(temporal.contrasena)} className="flex-1 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer">Copiar</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <input type="search" value={filtro} onChange={(e) => setFiltro(e.target.value)}
         placeholder="Buscar por nombre o correo…" aria-label="Buscar usuarios"
@@ -930,7 +1054,10 @@ function UsuariosSection() {
                 {u.nombre}
                 {u.gestionado_access && <span className="ml-2 text-[11px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full" title="Sus cursos los controla la sincronización con el Access">Access</span>}
               </p>
-              <p className="text-xs text-gray-400 truncate">{u.email}</p>
+              <p className="text-xs text-gray-400 truncate">
+                {u.email}
+                {u.debe_cambiar_contrasena && <span className="ml-2 text-amber-700">· pendiente de cambiar la contraseña temporal</span>}
+              </p>
             </div>
 
             <select value={u.rol} onChange={(e) => cambiarRol(u.id, e.target.value)}
@@ -953,6 +1080,17 @@ function UsuariosSection() {
               </select>
             )}
 
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {u.id !== yo?.usuario_id && (u.rol !== 'estudiante' || u.tiene_contrasena) && (
+                <button onClick={() => contrasenaTemporal(u)} title="Generar una contraseña temporal (p. ej. si la ha olvidado)"
+                  className="text-xs text-gray-700 hover:bg-gray-50 border border-gray-200 px-3 py-1.5 rounded-lg cursor-pointer">
+                  🔑 Contraseña temporal
+                </button>
+              )}
+              <button onClick={() => descargarDatos(u)} title="Descargar todos sus datos en JSON (RGPD: derecho de acceso y portabilidad)"
+                className="text-xs text-gray-700 hover:bg-gray-50 border border-gray-200 px-3 py-1.5 rounded-lg cursor-pointer">
+                ⬇ Datos
+              </button>
             {u.id !== yo?.usuario_id && (
               <button onClick={() => { setBorrando(u); setEmailConfirmacion(''); }}
                 title="Eliminar la cuenta y todo su historial (RGPD)"
@@ -960,6 +1098,7 @@ function UsuariosSection() {
                 Eliminar
               </button>
             )}
+            </div>
           </div>
         ))}
         {visibles.length === 0 && <p className="p-4 text-sm text-gray-400">Ningún usuario coincide con la búsqueda.</p>}
@@ -1073,8 +1212,8 @@ export default function Admin() {
   const esSuperadmin = usuario?.rol === 'superadmin';
 
   const tabs = esSuperadmin
-    ? ['Métricas', 'Cursos', 'Temas', 'Tests', 'Usuarios', 'Alumnos (Access)', 'Ranking']
-    : ['Métricas', 'Temas', 'Tests', 'Ranking'];
+    ? ['Métricas', 'Cursos', 'Temas', 'Tests', 'Erratas', 'Usuarios', 'Alumnos (Access)', 'Ranking']
+    : ['Métricas', 'Temas', 'Tests', 'Erratas', 'Ranking'];
   const [tab, setTab] = useState('Métricas');
 
   const misCursos = usuario?.cursos || [];
@@ -1114,6 +1253,7 @@ export default function Admin() {
         {tab === 'Cursos' && esSuperadmin && <CursosSection />}
         {tab === 'Temas' && <TemasSection />}
         {tab === 'Tests' && <TestsSection />}
+        {tab === 'Erratas' && <ErratasSection />}
         {tab === 'Usuarios' && esSuperadmin && <UsuariosSection />}
         {tab === 'Alumnos (Access)' && esSuperadmin && <SincronizacionAccess />}
         {tab === 'Ranking' && <RankingSection />}

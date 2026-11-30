@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from models import ahora_utc
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -36,7 +36,7 @@ if SENTRY_DSN:
 def _registrar_uso_ia(db: Session, usuario_id: int, tipo: str, tokens=None) -> None:
     """Registra una llamada a la IA para dar visibilidad de uso/coste."""
     try:
-        db.add(IALlamada(usuario_id=usuario_id, tipo=tipo, tokens_totales=tokens, fecha=datetime.utcnow()))
+        db.add(IALlamada(usuario_id=usuario_id, tipo=tipo, tokens_totales=tokens, fecha=ahora_utc()))
         db.commit()
     except Exception as e:
         print(f"No se pudo registrar el uso de IA: {e}")
@@ -108,8 +108,9 @@ async def limitar_tamano_y_cabeceras_seguridad(request: Request, call_next):
 # (Ya no se acepta cualquier *.vercel.app que empiece por «mega-2»: cualquiera podía
 # crear un proyecto con ese nombre.) Para añadir otro dominio sin tocar código, por
 # ejemplo el subdominio de la academia: CORS_ORIGENES_EXTRA=https://plataforma.academiamega.net
+from services.academia import FRONTEND_URL  # noqa: E402
 ORIGENES_PERMITIDOS = [
-    "https://mega-2-rho.vercel.app",     # Frontend de MEGA2 (producción)
+    FRONTEND_URL,                        # Frontend de producción (FRONTEND_URL; por defecto mega-2-rho.vercel.app)
     "http://localhost:5173",             # Desarrollo local
     "http://127.0.0.1:5173",
 ] + [o.strip() for o in os.getenv("CORS_ORIGENES_EXTRA", "").split(",") if o.strip()]
@@ -149,8 +150,14 @@ def test_cors():
 
 @app.post("/api/test/fallo")
 def registrar_fallo(datos: FalloRequest, usuario: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
-    if not db.query(Pregunta.id).filter(Pregunta.id == datos.pregunta_id).first():
+    pregunta = db.query(Pregunta).filter(Pregunta.id == datos.pregunta_id).first()
+    if not pregunta:
         raise HTTPException(status_code=404, detail="La pregunta ya no existe.")
+    # Solo preguntas de sus cursos: si no, podría meter en su repaso (y leer con la
+    # respuesta) preguntas de cursos en los que no está matriculado.
+    tema = db.query(Tema).filter(Tema.id == pregunta.tema_id).first()
+    if not _tema_accesible_para(usuario, tema):
+        raise HTTPException(status_code=403, detail="No tienes acceso a esta pregunta.")
     # Si ya está pendiente de repaso no se duplica la carta
     ya_pendiente = db.query(RegistroFallo).filter(
         RegistroFallo.alumno_id == usuario.id,

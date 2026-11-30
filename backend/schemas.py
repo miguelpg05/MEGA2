@@ -41,6 +41,9 @@ class UsuarioActual(BaseModel):
     debe_aceptar_privacidad: bool = False
     privacidad_version: Optional[str] = None
     mostrar_en_ranking: bool = True
+    # Contraseña temporal pendiente de cambiar / si entra con contraseña
+    debe_cambiar_contrasena: bool = False
+    tiene_contrasena: bool = False
 
 # --- ESQUEMAS DE PETICIÓN PARA LOS ENDPOINTS DE main.py ---
 
@@ -67,6 +70,8 @@ class RepasoCompletado(BaseModel):
 class CursoIn(BaseModel):
     nombre: str = Field(min_length=1, max_length=200)
     descripcion: Optional[str] = Field(default=None, max_length=1000)
+    # Penalización por fallo en modo examen: 0, 0.25, 0.33… (máx. 1 = un fallo resta un acierto)
+    penalizacion_examen: Optional[float] = Field(default=None, ge=0, le=1)
 
 class CursosUsuarioUpdate(BaseModel):
     curso_ids: List[int] = Field(max_length=200)
@@ -99,3 +104,26 @@ class RolUpdate(BaseModel):
 
 class RankingVisible(BaseModel):
     visible: bool
+
+class CambioContrasena(BaseModel):
+    actual: str = Field(max_length=128)
+    nueva: str = Field(max_length=128)
+
+
+class UsuarioNuevo(BaseModel):
+    """Alta de una cuenta con contraseña por el superadmin (profesorado, dirección o
+    cuentas de prueba). La contraseña temporal la genera el servidor."""
+    nombre: str = Field(min_length=1, max_length=200)
+    email: str = Field(max_length=254)
+    rol: str = Field(default="admin", max_length=20)
+    curso_ids: List[int] = Field(default_factory=list, max_length=200)
+
+
+class ReporteIn(BaseModel):
+    tipo: str = Field(default="errata", max_length=40)
+    comentario: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ReporteResolver(BaseModel):
+    resuelto: bool = True
+    nota: Optional[str] = Field(default=None, max_length=1000)

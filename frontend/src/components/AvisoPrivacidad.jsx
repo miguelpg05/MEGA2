@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { apiFetch } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import EnlacePrivacidad from './EnlacePrivacidad';
+import { NOMBRE_APP } from '../config';
 
 // Aceptación explícita de la política de privacidad (RGPD). Bloquea la plataforma
 // hasta que el usuario la acepta; se vuelve a pedir si cambia la versión.
@@ -37,7 +38,7 @@ export default function AvisoPrivacidad() {
         <img src="/logo-192.png" alt="" width="48" height="48" className="w-12 h-12 mb-4" />
         <h1 id="titulo-privacidad" className="text-xl font-bold text-gray-800">Antes de empezar: tu privacidad</h1>
         <p className="text-gray-600 mt-3 text-sm leading-relaxed">
-          Para usar la plataforma, Academia MEGA guarda tu nombre, tu correo de la academia y tus resultados
+          Para usar la plataforma, {NOMBRE_APP} guarda tu nombre, tu correo de la academia y tus resultados
           (tests, respuestas, fallos para el repaso y uso del resumen con IA). Los usamos para tu preparación,
           tu progreso y el ranking de tu clase, donde tus compañeros te ven como «Nombre e inicial» y del que
           puedes ocultarte cuando quieras.

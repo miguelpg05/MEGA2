@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { apiFetch } from '../api';
 import { Cargando, MensajeError } from '../components/Estado';
@@ -38,19 +38,56 @@ export default function MaterialTema() {
 
   const reintentar = () => { setCargando(true); setError(false); cargar(); };
 
-  // El PDF va protegido por token, así que lo descargamos con la cabecera de
-  // autorización y lo abrimos como blob en una pestaña nueva.
+  // El PDF va protegido por token: se descarga con la cabecera de autorización y se
+  // abre como blob. Safari (iOS) y los navegadores integrados bloquean cualquier
+  // window.open que no ocurra DIRECTAMENTE en el clic, así que la pestaña se abre
+  // vacía en el mismo clic y se le pone la dirección del PDF cuando llega. Si aun
+  // así se bloquea, queda un enlace «Descargar» como respaldo.
+  const [enlaces, setEnlaces] = useState({});   // material_id -> URL del blob
+  const [errorPdf, setErrorPdf] = useState('');
+
+  const urlsCreadas = useRef([]);
+  // Al salir de la pantalla se liberan los PDFs descargados
+  useEffect(() => () => urlsCreadas.current.forEach((u) => URL.revokeObjectURL(u)), []);
+
   const abrirPdf = async (material) => {
+    setErrorPdf('');
+    // 1) Pestaña abierta de forma síncrona, dentro del gesto del usuario
+    const ventana = window.open('', '_blank');
+    if (ventana) {
+      try {
+        ventana.opener = null;
+        ventana.document.title = material.nombre_archivo;
+        ventana.document.body.style.fontFamily = 'system-ui, sans-serif';
+        ventana.document.body.textContent = 'Abriendo el PDF…';
+      } catch { /* algunos navegadores no dejan escribir en la pestaña: no pasa nada */ }
+    }
     setAbriendo(material.id);
     try {
-      const res = await apiFetch(`/api/temas/${temaId}/materiales/${material.id}/descargar`);
-      if (!res.ok) throw new Error('No se pudo abrir el PDF');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener');
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      let url = enlaces[material.id];   // ya descargado antes: se reutiliza
+      if (!url) {
+        const res = await apiFetch(`/api/temas/${temaId}/materiales/${material.id}/descargar`);
+        if (!res.ok) throw new Error('No se pudo abrir el PDF');
+        url = URL.createObjectURL(await res.blob());
+        urlsCreadas.current.push(url);
+      }
+      setEnlaces((prev) => ({ ...prev, [material.id]: url }));
+      // 2) Se le da la dirección del PDF cuando ya está descargado
+      if (ventana && !ventana.closed) {
+        ventana.location.href = url;
+        // Los navegadores sin visor de PDF (p. ej. algunos Android) lo descargan y la
+        // pestaña se queda en blanco: se le pone un mensaje para que no confunda.
+        setTimeout(() => {
+          try {
+            if (!ventana.closed && ventana.location.href === 'about:blank') {
+              ventana.document.body.textContent = 'El PDF se ha descargado: búscalo en tus descargas. Ya puedes cerrar esta pestaña.';
+            }
+          } catch { /* la pestaña ya muestra el PDF */ }
+        }, 4000);
+      }
     } catch {
-      alert('No se pudo abrir el PDF. Inténtalo de nuevo.');
+      if (ventana && !ventana.closed) ventana.close();
+      setErrorPdf('No se pudo abrir el PDF. Inténtalo de nuevo.');
     } finally {
       setAbriendo(null);
     }
@@ -87,19 +124,31 @@ export default function MaterialTema() {
           </div>
         ) : (
           <div className="bg-white border border-gray-100 rounded-2xl shadow-sm divide-y divide-gray-100">
+            {errorPdf && <p role="alert" className="p-4 text-sm text-red-600 bg-red-50 rounded-t-2xl">{errorPdf}</p>}
             {materiales.map((m) => (
               <div key={m.id} className="p-4 flex flex-wrap justify-between items-center gap-3">
                 <div className="min-w-0">
                   <p className="font-medium text-gray-800 truncate">📄 {m.nombre_archivo}</p>
                   <p className="text-xs text-gray-400">{enMB(m.tamano_bytes)}</p>
                 </div>
-                <button
-                  onClick={() => abrirPdf(m)}
-                  disabled={abriendo === m.id}
-                  className="shrink-0 px-5 py-2 bg-orange-500 hover:bg-orange-600 text-white text-sm font-medium rounded-xl transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {abriendo === m.id ? 'Abriendo…' : 'Abrir PDF'}
-                </button>
+                <div className="shrink-0 flex items-center gap-3">
+                  {enlaces[m.id] && (
+                    <a
+                      href={enlaces[m.id]}
+                      download={m.nombre_archivo}
+                      className="text-sm text-gray-500 hover:text-orange-600 underline"
+                    >
+                      ¿No se abrió? Descargar
+                    </a>
+                  )}
+                  <button
+                    onClick={() => abrirPdf(m)}
+                    disabled={abriendo === m.id}
+                    className="px-5 py-2 bg-orange-500 hover:bg-orange-600 text-white text-sm font-medium rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {abriendo === m.id ? 'Abriendo…' : 'Abrir PDF'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

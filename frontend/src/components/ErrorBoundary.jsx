@@ -1,4 +1,5 @@
 import React from 'react';
+import { informarError } from '../utils/monitorizacion';
 
 // Red de seguridad: si un componente falla al pintarse, en lugar de dejar la
 // pantalla en blanco mostramos un aviso con opciones para seguir. `resetKey`
@@ -15,6 +16,7 @@ export default class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, info) {
     console.error('Error no controlado en la interfaz:', error, info?.componentStack);
+    informarError(error, info?.componentStack);   // Sentry, si VITE_SENTRY_DSN está definido
   }
 
   componentDidUpdate(prevProps) {

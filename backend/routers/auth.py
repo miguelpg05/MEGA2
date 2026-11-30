@@ -11,10 +11,11 @@ from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from datetime import datetime, timedelta
+from datetime import timedelta
+from models import ahora_utc
 
 from models import get_db, Usuario
-from schemas import UsuarioRegistro, UsuarioLogin, GoogleLogin, Token, UsuarioActual, RankingVisible
+from schemas import UsuarioRegistro, UsuarioLogin, GoogleLogin, Token, UsuarioActual, RankingVisible, CambioContrasena
 from services import rgpd
 
 from services.matriculas import aplicar_matriculas_usuario
@@ -48,7 +49,8 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # El token durará 1 semana entera
 
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
-DOMINIO_PERMITIDO = os.getenv("GOOGLE_HOSTED_DOMAIN", "academiamega.net")
+from services.academia import DOMINIO_ACADEMIA
+DOMINIO_PERMITIDO = DOMINIO_ACADEMIA   # ALLOWED_EMAIL_DOMAIN / GOOGLE_HOSTED_DOMAIN
 
 # Bootstrap de roles por variables de entorno (listas de emails separados por comas).
 # Al iniciar sesión, estos emails se promocionan automáticamente al rol indicado.
@@ -103,7 +105,7 @@ def _crear_sesion(db: Session, usuario: Usuario) -> str:
     return usuario.sesion_id
 
 def create_access_token(usuario_id: int, sesion_id: str):
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = ahora_utc() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode = {"sub": str(usuario_id), "sid": sesion_id, "exp": expire}
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -216,15 +218,50 @@ def _es_cuenta_demo(email: str) -> bool:
 
 # Cuentas de alumno de prueba que pueden entrar con contraseña (además de las *.demo@…).
 # Configurable con CUENTAS_PRUEBA_EMAILS (emails separados por comas).
-CUENTAS_PRUEBA_EMAILS = _parse_emails(os.getenv("CUENTAS_PRUEBA_EMAILS", "estudiante@academiamega.net"))
+CUENTAS_PRUEBA_EMAILS = _parse_emails(os.getenv("CUENTAS_PRUEBA_EMAILS", f"estudiante@{DOMINIO_PERMITIDO}"))
 
 def _alumno_puede_usar_contrasena(email: str) -> bool:
     return _es_cuenta_demo(email) or (email or "").lower() in CUENTAS_PRUEBA_EMAILS
+
+# --- Contraseñas ---------------------------------------------------------------
+LONGITUD_MINIMA_CONTRASENA = 10
+# Alfabeto de las contraseñas temporales: sin caracteres que se confunden (0/O, 1/l/I)
+_ALFABETO_TEMPORAL = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+
+
+def validar_contrasena(password: str) -> None:
+    """Política mínima: 10 caracteres, con al menos una letra y un número."""
+    p = password or ""
+    if len(p) < LONGITUD_MINIMA_CONTRASENA or not any(c.isalpha() for c in p) or not any(c.isdigit() for c in p):
+        raise HTTPException(
+            status_code=400,
+            detail=f"La contraseña debe tener al menos {LONGITUD_MINIMA_CONTRASENA} caracteres e incluir letras y números.",
+        )
+
+
+def generar_contrasena_temporal() -> str:
+    """12 caracteres aleatorios en 3 grupos («Kp7m-Rx2a-9TqE»), fáciles de dictar."""
+    while True:
+        bruto = "".join(secrets.choice(_ALFABETO_TEMPORAL) for _ in range(12))
+        if any(c.isdigit() for c in bruto) and any(c.isalpha() for c in bruto):
+            return f"{bruto[:4]}-{bruto[4:8]}-{bruto[8:]}"
+
+
+# El registro público con contraseña está CERRADO: como no se verifica el buzón,
+# cualquiera podría registrar antes que él el correo de un profesor de PROFESOR_EMAILS
+# y quedarse con su rol. El superadmin da de alta al profesorado desde el panel
+# (POST /api/admin/usuarios) con una contraseña temporal. REGISTRO_ABIERTO=1 lo reabre.
+REGISTRO_ABIERTO = os.getenv("REGISTRO_ABIERTO", "0").strip() == "1"
+MENSAJE_REGISTRO_CERRADO = ("El alta de profesorado la hace la dirección de la academia desde el panel. "
+                            "Pídele que te cree la cuenta: recibirás una contraseña temporal.")
+
 
 # ENDPOINT: REGISTRO con email + contraseña (solo profesores y administradores)
 @router.post("/registro")
 @limiter.limit(LIMITE_REGISTRO)
 def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = Depends(get_db)):
+    if not REGISTRO_ABIERTO:
+        raise HTTPException(status_code=403, detail=MENSAJE_REGISTRO_CERRADO)
     _validar_dominio_academia(usuario.email)
     if _rol_por_entorno(usuario.email) == ROL_ESTUDIANTE:
         raise HTTPException(
@@ -232,8 +269,7 @@ def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = 
             detail="El registro con contraseña es solo para profesores y administradores. " + MENSAJE_ALUMNOS_GOOGLE,
         )
 
-    if len(usuario.password) < 6:
-        raise HTTPException(status_code=400, detail="La contraseña debe tener al menos 6 caracteres.")
+    validar_contrasena(usuario.password)
 
     db_user = db.query(Usuario).filter(Usuario.email == usuario.email).first()
     if db_user:
@@ -287,7 +323,9 @@ def _verificar_access_token_google(access_token: str) -> dict:
     try:
         with urlopen(url, timeout=10) as resp:
             info = json.loads(resp.read().decode())
-    except URLError:
+    except (URLError, TimeoutError, OSError, ValueError):
+        # URLError incluye el 400 de Google (token caducado); TimeoutError/OSError, que
+        # Google no responda a tiempo; ValueError, una respuesta que no es JSON.
         raise HTTPException(status_code=401, detail="Token de Google inválido o caducado.")
 
     if info.get("aud") != GOOGLE_CLIENT_ID and info.get("azp") != GOOGLE_CLIENT_ID:
@@ -373,7 +411,27 @@ def usuario_actual(usuario: Usuario = Depends(get_current_user)):
         "debe_aceptar_privacidad": rgpd.debe_aceptar_privacidad(usuario),
         "privacidad_version": rgpd.VERSION_PRIVACIDAD,
         "mostrar_en_ranking": usuario.mostrar_en_ranking is not False,
+        "debe_cambiar_contrasena": bool(usuario.debe_cambiar_contrasena),
+        "tiene_contrasena": bool(usuario.hashed_password),
     }
+
+
+@router.post("/cambiar-contrasena")
+def cambiar_contrasena(datos: CambioContrasena, usuario: Usuario = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """El propio usuario cambia su contraseña (obligatorio tras una temporal)."""
+    u = db.get(Usuario, usuario.id)
+    if not u.hashed_password:
+        raise HTTPException(status_code=400, detail="Tu cuenta entra con Google y no tiene contraseña.")
+    if not verify_password(datos.actual, u.hashed_password):
+        raise HTTPException(status_code=400, detail="La contraseña actual no es correcta.")
+    if datos.nueva == datos.actual:
+        raise HTTPException(status_code=400, detail="La nueva contraseña debe ser distinta de la actual.")
+    validar_contrasena(datos.nueva)
+    u.hashed_password = get_password_hash(datos.nueva)
+    u.debe_cambiar_contrasena = False
+    db.commit()
+    return {"mensaje": "Contraseña cambiada."}
 
 
 # --- RGPD -------------------------------------------------------------------

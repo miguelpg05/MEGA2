@@ -3,10 +3,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 from typing import Optional, List
 from pydantic import BaseModel, Field
-from datetime import datetime
+from models import ahora_utc
 from collections import defaultdict
 
-from models import get_db, TestPlantilla, TestIntento, Pregunta, Usuario, Tema, RespuestaAlumno, RegistroFallo
+from models import get_db, TestPlantilla, TestIntento, Pregunta, Usuario, Tema, RespuestaAlumno, RegistroFallo, Curso, ReportePregunta, TIPOS_REPORTE
+from schemas import ReporteIn
+from collections import Counter
+from datetime import timedelta
 from routers.auth import get_current_user, es_superadmin
 from routers.temas import _tema_accesible
 from services.preguntas import texto_opcion_correcta, textos_correctos, letras_correctas, LETRAS_OPCION as LETRAS
@@ -79,6 +82,13 @@ def obtener_listado_tests_con_progreso(tema_id: Optional[int] = None, usuario: U
     # 1. PRIMER VIAJE: Obtenemos los tests correspondientes. Un test puede estar
     # asignado a VARIOS temas: aparece en el banco de cada uno de ellos.
     query_tests = db.query(TestPlantilla)
+    if not tema_id and not es_superadmin(usuario):
+        # Sin tema concreto: solo los tests de los temas de sus cursos
+        cursos = [c.id for c in usuario.cursos]
+        temas_ok = [t for (t,) in db.query(Tema.id).filter(or_(
+            Tema.curso_id.in_(cursos or [-1]), Tema.curso_id.is_(None))).all()] or [-1]
+        query_tests = query_tests.filter(or_(
+            TestPlantilla.tema_id.in_(temas_ok), TestPlantilla.temas.any(Tema.id.in_(temas_ok))))
     if tema_id:
         _tema_accesible(db, usuario, tema_id)
         query_tests = query_tests.filter(or_(
@@ -253,6 +263,9 @@ def entregar_test(datos: EntregaRequest, usuario: Usuario = Depends(get_current_
         ).all()
     }
 
+    es_examen = datos.modo == "examen"
+    penalizacion = _penalizacion_del_curso(db, preguntas) if es_examen else 0.0
+
     aciertos = incorrectas = en_blanco = 0
     correccion = {}
     try:
@@ -274,6 +287,7 @@ def entregar_test(datos: EntregaRequest, usuario: Usuario = Depends(get_current_
                 pendientes.add(p.id)
 
         total = len(preguntas)
+        nota = calcular_nota(aciertos, incorrectas, total, penalizacion)
         db.add(TestIntento(
             alumno_id=usuario.id,
             test_plantilla_id=datos.test_plantilla_id,
@@ -281,7 +295,9 @@ def entregar_test(datos: EntregaRequest, usuario: Usuario = Depends(get_current_
             total_preguntas=total,
             modo=datos.modo if datos.modo in MODOS_VALIDOS else None,
             personalizado=datos.test_plantilla_id is None,
-            fecha_intento=datetime.utcnow(),
+            fecha_intento=ahora_utc(),
+            nota=nota,
+            penalizacion=penalizacion,
         ))
         db.commit()
     except Exception:
@@ -294,6 +310,69 @@ def entregar_test(datos: EntregaRequest, usuario: Usuario = Depends(get_current_
         "en_blanco": en_blanco,
         "total": total,
         "porcentaje": round(aciertos / total * 100) if total else 0,
-        "nota": round(aciertos / total * 100) / 10 if total else 0,
+        # Nota /10 (con la penalización del curso si es examen) y su desglose
+        "nota": nota,
+        "nota_sin_penalizar": calcular_nota(aciertos, incorrectas, total, 0.0),
+        "penalizacion": penalizacion,
+        "descuento": round(incorrectas * penalizacion, 2),
+        "aciertos_netos": round(aciertos - incorrectas * penalizacion, 2),
         "correccion": correccion,
     }
+
+
+def calcular_nota(aciertos: int, incorrectas: int, total: int, penalizacion: float) -> float:
+    """Nota sobre 10 con penalización por fallo (las preguntas en blanco no restan).
+    Ej.: 10 preguntas, 6 bien, 4 mal, −0,33 → (6 − 1,32) / 10 × 10 = 4,68. Nunca baja de 0."""
+    if not total:
+        return 0.0
+    netos = aciertos - incorrectas * (penalizacion or 0.0)
+    return round(max(0.0, netos) / total * 10, 2)
+
+
+def _penalizacion_del_curso(db: Session, preguntas: List[Pregunta]) -> float:
+    """Penalización del curso al que pertenecen las preguntas (si un test mezcla
+    cursos, la del curso con más preguntas)."""
+    temas = dict(db.query(Tema.id, Tema.curso_id).filter(
+        Tema.id.in_({p.tema_id for p in preguntas} or {-1})).all())
+    cursos = Counter(temas.get(p.tema_id) for p in preguntas if temas.get(p.tema_id) is not None)
+    if not cursos:
+        return 0.0
+    curso = db.get(Curso, cursos.most_common(1)[0][0])
+    return float(curso.penalizacion_examen or 0.0) if curso else 0.0
+
+
+# --- REPORTAR UNA ERRATA EN UNA PREGUNTA ---
+MAX_REPORTES_DIA = 30
+
+
+@router.post("/preguntas/{pregunta_id}/reportar")
+def reportar_errata(pregunta_id: int, datos: ReporteIn, usuario: Usuario = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """El alumno avisa de un error en una pregunta de sus cursos. Si ya tenía un
+    reporte pendiente de esa pregunta, se actualiza en lugar de duplicarlo."""
+    pregunta = db.get(Pregunta, pregunta_id)
+    if not pregunta:
+        raise HTTPException(status_code=404, detail="La pregunta ya no existe.")
+    tema = db.get(Tema, pregunta.tema_id) if pregunta.tema_id else None
+    if not _puede_ver_tema(usuario, tema):
+        raise HTTPException(status_code=403, detail="No tienes acceso a esta pregunta.")
+    tipo = datos.tipo if datos.tipo in TIPOS_REPORTE else "otro"
+    comentario = (datos.comentario or "").strip() or None
+
+    previo = db.query(ReportePregunta).filter(
+        ReportePregunta.pregunta_id == pregunta_id,
+        ReportePregunta.usuario_id == usuario.id,
+        ReportePregunta.resuelto.is_(False),
+    ).first()
+    if previo:
+        previo.tipo, previo.comentario, previo.fecha = tipo, comentario, ahora_utc()
+    else:
+        recientes = db.query(func.count(ReportePregunta.id)).filter(
+            ReportePregunta.usuario_id == usuario.id,
+            ReportePregunta.fecha >= ahora_utc() - timedelta(days=1),
+        ).scalar() or 0
+        if recientes >= MAX_REPORTES_DIA:
+            raise HTTPException(status_code=429, detail="Has enviado muchos reportes hoy. Inténtalo mañana.")
+        db.add(ReportePregunta(pregunta_id=pregunta_id, usuario_id=usuario.id, tipo=tipo, comentario=comentario))
+    db.commit()
+    return {"mensaje": "¡Gracias! El profesorado revisará la pregunta."}

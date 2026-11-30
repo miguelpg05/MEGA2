@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { apiFetch } from '../api';
+import ReportarErrata from '../components/ReportarErrata';
 import { Cargando, MensajeError } from '../components/Estado';
 import { useTituloPagina } from '../utils/titulo';
 
@@ -197,6 +198,10 @@ export default function Test() {
         total: data.total,
         porcentaje: data.porcentaje,
         nota: data.nota,
+        // Desglose de la penalización por fallo (solo en Modo Examen, según el curso)
+        notaSinPenalizar: data.nota_sin_penalizar ?? data.nota,
+        penalizacion: data.penalizacion || 0,
+        descuento: data.descuento || 0,
       }));
       setGuardado(true);
       return true;
@@ -490,12 +495,20 @@ export default function Test() {
               <p className="mt-1 text-sm text-gray-500">⏱ Tiempo empleado: <span className="font-semibold text-gray-700">{formatearTiempo(tiempoEmpleado)}</span></p>
             )}
             <div className="text-6xl sm:text-7xl font-black mt-4 text-orange-500">
-              {resultado.nota.toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+              {resultado.nota.toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}
               <span className="text-2xl sm:text-3xl text-gray-300 font-bold"> / 10</span>
             </div>
             <p className={`mt-2 font-semibold ${aprobado ? 'text-green-600' : 'text-red-600'}`}>
               {superado ? '¡Nivel superado! 🎉' : aprobado ? 'Aprobado' : 'Suspenso'} · {resultado.porcentaje}% de aciertos
             </p>
+            {resultado.penalizacion > 0 && (
+              <p className="mt-3 text-sm text-gray-600 bg-gray-50 rounded-xl px-4 py-2 inline-block">
+                Nota sin penalizar: <strong>{resultado.notaSinPenalizar.toLocaleString('es-ES', { maximumFractionDigits: 2 })}</strong>
+                {' '}· Cada fallo resta {resultado.penalizacion.toLocaleString('es-ES')} aciertos:
+                {' '}{resultado.fallos} × {resultado.penalizacion.toLocaleString('es-ES')} = <strong>−{resultado.descuento.toLocaleString('es-ES', { maximumFractionDigits: 2 })}</strong>
+                <span className="block text-xs text-gray-400 mt-0.5">Las preguntas en blanco no restan.</span>
+              </p>
+            )}
             <div className="grid grid-cols-3 gap-3 mt-6">
               <div className="bg-green-50 rounded-2xl p-3"><div className="text-2xl font-bold text-green-700">{resultado.aciertos}</div><div className="text-xs text-green-700">Correctas</div></div>
               <div className="bg-red-50 rounded-2xl p-3"><div className="text-2xl font-bold text-red-600">{resultado.fallos}</div><div className="text-xs text-red-600">Incorrectas</div></div>
@@ -552,6 +565,7 @@ export default function Test() {
                   })}
                 </div>
                 <p className="text-sm text-gray-600 mt-3 bg-gray-50 rounded-xl p-3">💡 {p.explicacion}</p>
+                <ReportarErrata preguntaId={p.id} />
               </div>
             );
           })}
@@ -684,6 +698,7 @@ export default function Test() {
                   )}
                 </div>
               )}
+              <ReportarErrata preguntaId={p.id} />
             </section>
           );
         })}

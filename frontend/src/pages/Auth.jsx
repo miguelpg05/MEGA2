@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../api';
-import { GOOGLE_CLIENT_ID } from '../config';
+import { GOOGLE_CLIENT_ID, NOMBRE_APP, DOMINIO_PERMITIDO } from '../config';
 import { useAuth } from '../auth/AuthContext';
 import { useTituloPagina } from '../utils/titulo';
 import EnlacePrivacidad from '../components/EnlacePrivacidad';
 
 export default function Auth() {
   useTituloPagina('Iniciar sesión');
-  const [esLogin, setEsLogin] = useState(true);
-  const [formData, setFormData] = useState({ nombre: '', email: '', password: '' });
+  const [formData, setFormData] = useState({ email: '', password: '' });
   const [error, setError] = useState('');
   const [mensaje, setMensaje] = useState('');
   const [cargando, setCargando] = useState(false);
@@ -71,7 +70,7 @@ export default function Auth() {
           client_id: GOOGLE_CLIENT_ID,
           scope: 'openid email profile',
           prompt: 'select_account',          // siempre muestra el selector, sin auto-login
-          hosted_domain: 'academiamega.net', // filtra a cuentas del dominio de la academia
+          hosted_domain: DOMINIO_PERMITIDO, // filtra a cuentas del dominio de la academia
           callback: (resp) => {
             if (resp && resp.access_token) {
               enviarTokenRef.current(resp.access_token);
@@ -111,22 +110,14 @@ export default function Auth() {
     setMensaje('');
     setCargando(true);
 
-    const endpoint = esLogin ? '/api/auth/login' : '/api/auth/registro';
-    const body = esLogin
-      ? { email: formData.email, password: formData.password }
-      : { nombre: formData.nombre, email: formData.email, password: formData.password };
-
     try {
-      const response = await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(body) });
+      const response = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: formData.email, password: formData.password }),
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || 'Error en la autenticación');
-
-      if (esLogin) {
-        await guardarSesionYEntrar(data);
-      } else {
-        setMensaje('¡Cuenta creada! Ya puedes iniciar sesión.');
-        setEsLogin(true);
-      }
+      await guardarSesionYEntrar(data);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -139,12 +130,12 @@ export default function Auth() {
       <div className="max-w-md w-full bg-white rounded-[2rem] shadow-xl p-6 sm:p-8 border border-gray-100">
 
         <div className="text-center mb-8">
-          <img src="/logo-192.png" alt="Academia MEGA" width="64" height="64" className="mx-auto mb-4 w-16 h-16" />
+          <img src="/logo-192.png" alt={NOMBRE_APP} width="64" height="64" className="mx-auto mb-4 w-16 h-16" />
           <h2 className="text-2xl font-bold text-gray-800">
-            {esLogin ? 'Bienvenido a tu Academia' : 'Alta de profesorado'}
+            Bienvenido a tu Academia
           </h2>
           <p className="text-gray-500 mt-2">
-            {esLogin ? 'Accede con tu cuenta de la academia' : 'Solo para profesores y administradores autorizados por la academia'}
+            Accede con tu cuenta de la academia
           </p>
         </div>
 
@@ -167,7 +158,7 @@ export default function Auth() {
               {cargando ? 'Entrando…' : 'Continuar con Google'}
             </button>
             <p className="text-center text-xs text-gray-500 mt-3">
-              <strong>Alumnos:</strong> entrad siempre con vuestra cuenta de Google @academiamega.net
+              <strong>Alumnos:</strong> entrad siempre con vuestra cuenta de Google @{DOMINIO_PERMITIDO}
             </p>
 
             <div className="flex items-center gap-3 my-6">
@@ -179,25 +170,12 @@ export default function Auth() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {!esLogin && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Nombre o Alias</label>
-              <input
-                type="text" name="nombre" required={!esLogin}
-                className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none transition-all"
-                placeholder="Tu nombre"
-                value={formData.nombre}
-                onChange={handleChange}
-              />
-            </div>
-          )}
-
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Correo Electrónico</label>
             <input
               type="email" name="email" required
               className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none transition-all"
-              placeholder="tu@academiamega.net"
+              placeholder={`tu@${DOMINIO_PERMITIDO}`}
               value={formData.email}
               onChange={handleChange}
             />
@@ -219,23 +197,18 @@ export default function Auth() {
             disabled={cargando}
             className="w-full bg-orange-600 text-white font-bold py-3 rounded-xl hover:bg-orange-700 transition-colors shadow-lg shadow-orange-200 mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            {esLogin ? 'Entrar' : 'Crear mi cuenta'}
+            Entrar
           </button>
         </form>
 
         <p className="text-center text-xs text-gray-400 mt-6">
-          Solo se admiten cuentas <span className="font-medium text-gray-500">@academiamega.net</span>
+          Solo se admiten cuentas <span className="font-medium text-gray-500">@{DOMINIO_PERMITIDO}</span>
         </p>
 
-        <div className="mt-4 text-center text-sm text-gray-500">
-          {esLogin ? '¿Eres profesor y aún no tienes contraseña? ' : '¿Ya tienes cuenta? '}
-          <button
-            onClick={() => { setEsLogin(!esLogin); setError(''); setMensaje(''); }}
-            className="text-orange-600 font-bold hover:underline"
-          >
-            {esLogin ? 'Regístrate aquí' : 'Inicia sesión'}
-          </button>
-        </div>
+        <p className="mt-4 text-center text-xs text-gray-500 leading-relaxed">
+          ¿Eres profesor y no tienes contraseña o la has olvidado? Pídesela a la dirección de la academia:
+          te dará una <strong className="font-medium text-gray-600">contraseña temporal</strong> que cambiarás al entrar.
+        </p>
 
         <p className="mt-6 text-center text-xs text-gray-400">
           <EnlacePrivacidad className="text-gray-400 hover:text-orange-600">Política de privacidad</EnlacePrivacidad>

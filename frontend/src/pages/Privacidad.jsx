@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { useTituloPagina } from '../utils/titulo';
+import { NOMBRE_APP, DOMINIO_PERMITIDO } from '../config';
 
 // BORRADOR de política de privacidad, redactado a partir de lo que hace la plataforma.
 // La academia (responsable del tratamiento) debe revisarlo con su asesor legal y
@@ -22,19 +23,20 @@ export default function Privacidad() {
         <Link to="/" className="text-sm text-gray-400 hover:text-gray-600">← Volver</Link>
         <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 mt-4">Política de privacidad de la plataforma</h1>
         <p className="mt-3 text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3">
-          Borrador pendiente de revisión legal por Academia MEGA. Versión 2026-11.
+          Borrador pendiente de revisión legal por {NOMBRE_APP}. Versión 2026-11.
         </p>
 
         <Seccion titulo="1. Responsable del tratamiento">
-          <p>Academia MEGA — [razón social, NIF y dirección postal]. Contacto para protección de datos: [correo de contacto].</p>
+          <p>{NOMBRE_APP} — [razón social, NIF y dirección postal]. Contacto para protección de datos: [correo de contacto].</p>
         </Seccion>
 
         <Seccion titulo="2. Qué datos tratamos">
           <ul className="list-disc pl-5 space-y-1">
-            <li>Identificación: nombre y apellidos y correo electrónico de la academia (@academiamega.net).</li>
+            <li>Identificación: nombre y apellidos y correo electrónico de la academia (@{DOMINIO_PERMITIDO}).</li>
             <li>Matrícula: cursos en los que estás inscrito (los facilita la secretaría de la academia).</li>
             <li>Actividad de estudio: tests realizados, respuestas, notas, fallos pendientes de repaso y fecha de cada intento.</li>
             <li>Uso del resumen con IA: fecha de cada uso y el texto que decidas pegar para resumir.</li>
+            <li>Avisos de erratas que envíes sobre las preguntas (tipo de error y comentario).</li>
             <li>Datos técnicos de sesión necesarios para mantenerte conectado de forma segura.</li>
           </ul>
           <p>No tratamos tu DNI ni datos de categorías especiales.</p>
@@ -56,6 +58,7 @@ export default function Privacidad() {
             <li>Vercel (alojamiento de la web) y Render (servidor de la aplicación).</li>
             <li>Neon (base de datos, cifrada en reposo).</li>
             <li>Groq (generación de resúmenes con IA): recibe el texto del temario o el que tú pegues, no tus datos de identificación.</li>
+            <li>Sentry (detección de errores técnicos, si la academia lo activa): recibe datos técnicos del fallo y un identificador numérico, no tu nombre ni tu correo.</li>
           </ul>
           <p>[Indicar la ubicación de los servidores y, si hay transferencias fuera del Espacio Económico Europeo, las garantías aplicables.]</p>
         </Seccion>
