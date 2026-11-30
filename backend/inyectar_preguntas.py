@@ -24,7 +24,22 @@ def inyectar_desde_excel(archivo_excel="preguntas.xlsx"):
         db.execute(text("ALTER TABLE preguntas ADD COLUMN IF NOT EXISTS test_plantilla_id INTEGER REFERENCES test_plantillas(id) ON DELETE CASCADE;"))
         db.commit()
 
-        print("🧹 Borrando SÓLO las preguntas antiguas (Mantenemos las notas de los alumnos)...")
+        # ⚠️ OJO: TRUNCATE ... CASCADE NO conserva el progreso de los alumnos. Borra todas
+        # las preguntas Y, en cascada, todas las tablas que apuntan a ellas:
+        # respuestas_alumnos (progreso por tema), registro_fallos (mazo de repaso) y
+        # reportes_pregunta (erratas). Es irreversible.
+        # Para importar preguntas SIN perder datos usa el importador del panel
+        # (pestaña Tests → Importar), que usa backend/services/importar_preguntas.py:
+        # añade las nuevas y omite las que ya existen.
+        print("⚠️  ATENCIÓN: se van a borrar TODAS las preguntas y, con ellas, de forma IRREVERSIBLE,")
+        print("    todas las respuestas de los alumnos (su progreso), sus fallos de repaso y las erratas reportadas.")
+        print("    Para importar sin perder datos usa el importador del panel (services/importar_preguntas.py).")
+        confirmacion = input("Escribe exactamente CONFIRMAR BORRADO para continuar: ")
+        if confirmacion != "CONFIRMAR BORRADO":
+            print("❌ Cancelado: no se ha borrado nada.")
+            return
+
+        print("🧹 Borrando las preguntas antiguas (y en cascada el progreso, los fallos y las erratas)...")
         db.execute(text("TRUNCATE TABLE preguntas CASCADE"))
         db.commit()
 

@@ -30,8 +30,11 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Opción `reintentar: false`: no reintenta solo ante un fallo de red. Úsala en
 // envíos que guardan datos (p. ej. entregar un test) para no duplicarlos si la
 // petición llegó al servidor pero se perdió la respuesta.
+// Opción `gestionar401: false`: un 401 NO cierra la sesión ni redirige; se devuelve
+// la respuesta tal cual. Úsala en el propio login, donde un 401 significa
+// «credenciales o token de Google no válidos» y hay que mostrar `detail`.
 export async function apiFetch(path, opciones = {}) {
-  const { reintentar = true, ...options } = opciones;
+  const { reintentar = true, gestionar401 = true, ...options } = opciones;
   const esperas = reintentar ? ESPERAS_MS : [];
   const token = localStorage.getItem('token');
   // No forzamos Content-Type JSON cuando el body es FormData (subida de ficheros):
@@ -47,7 +50,7 @@ export async function apiFetch(path, opciones = {}) {
     try {
       const response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
 
-      if (response.status === 401) {
+      if (response.status === 401 && gestionar401) {
         limpiarSesionLocal();
         const motivo = MOTIVOS_SESION[response.headers.get('X-Motivo-Sesion')] || 'sesion_cerrada';
         if (!window.location.pathname.startsWith('/login')) {

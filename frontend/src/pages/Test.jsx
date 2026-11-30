@@ -719,7 +719,7 @@ export default function Test() {
             <div className="flex flex-col gap-3">
               <p className="text-sm text-gray-700">
                 {pendientes > 0
-                  ? <>Tienes <strong>{pendientes} pregunta{pendientes === 1 ? '' : 's'} sin responder</strong>, que contarán como fallo. ¿Entregar de todas formas?</>
+                  ? <>Tienes <strong>{pendientes} pregunta{pendientes === 1 ? '' : 's'} sin responder</strong>, que quedarán en blanco: no suman ni restan puntuación. ¿Entregar de todas formas?</>
                   : '¿Seguro que quieres entregar el examen? Ya no podrás cambiar tus respuestas.'}
               </p>
               <div className="flex flex-col sm:flex-row gap-2 sm:justify-end">
