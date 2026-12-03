@@ -66,7 +66,8 @@ export default function ResumenIA() {
     setResumen('');
     setInfo(null);
     try {
-      const response = await apiFetch('/api/ia/resumir', { method: 'POST', body: JSON.stringify(cuerpo) });
+      // Sin reintento automático (cada llamada gasta cupo de la IA) y con tope de espera
+      const response = await apiFetch('/api/ia/resumir', { method: 'POST', body: JSON.stringify(cuerpo), timeoutMs: 120000 });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || 'No se pudo generar el resumen.');
       setResumen(data.resumen);

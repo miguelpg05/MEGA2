@@ -16,7 +16,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from models import get_db, Curso, Pregunta, Tema, TestIntento, TestPlantilla, Usuario, usuario_cursos
-from routers.auth import ROL_ESTUDIANTE, get_current_user, verificar_acceso_curso
+from routers.auth import ROL_ESTUDIANTE, _liberar_conexion, get_current_user, verificar_acceso_curso
 
 router = APIRouter(prefix="/api/ranking", tags=["Ranking"])
 
@@ -35,6 +35,7 @@ def _tests_del_curso(db: Session, curso_id: int) -> set:
     return {t for (t,) in filas}
 
 
+import threading
 import time as _time
 _CACHE_RANKING = {}          # curso_id -> (instante, filas)
 SEGUNDOS_CACHE_RANKING = 60  # el ranking puede ir hasta 1 minuto por detrás
@@ -68,15 +69,37 @@ def _asignar_posiciones(filas: list) -> list:
     return salida
 
 
+_LOCKS_RANKING = {}                    # curso_id -> Lock (uno por curso)
+_LOCK_GLOBAL_RANKING = threading.Lock()
+
+
+def _lock_del_curso(curso_id: int) -> threading.Lock:
+    with _LOCK_GLOBAL_RANKING:
+        return _LOCKS_RANKING.setdefault(curso_id, threading.Lock())
+
+
+def _vigente(curso_id: int):
+    guardado = _CACHE_RANKING.get(curso_id)
+    if guardado and _time.monotonic() - guardado[0] < SEGUNDOS_CACHE_RANKING:
+        return guardado[1]
+    return None
+
+
 def calcular_ranking(db: Session, curso_id: int) -> list:
     """Versión con caché en memoria (60 s por curso): con 200 alumnos abriendo el
-    inicio a la vez se calcula una vez por minuto en lugar de 200 veces."""
-    ahora = _time.monotonic()
-    guardado = _CACHE_RANKING.get(curso_id)
-    if guardado and ahora - guardado[0] < SEGUNDOS_CACHE_RANKING:
-        return [dict(f) for f in guardado[1]]
-    filas = _calcular_ranking(db, curso_id)
-    _CACHE_RANKING[curso_id] = (ahora, filas)
+    inicio a la vez se calcula una vez por minuto en lugar de 200 veces.
+    Al caducar, solo UNA petición por curso lo recalcula; las demás esperan ese
+    resultado en lugar de lanzar todas la misma consulta a la vez."""
+    filas = _vigente(curso_id)
+    if filas is None:
+        # Devolver la conexión al pool ANTES de esperar el turno: si no, cada petición
+        # en espera retendría una conexión y se agotaría el pool (ver _liberar_conexion)
+        _liberar_conexion(db)
+        with _lock_del_curso(curso_id):
+            filas = _vigente(curso_id)   # otra petición pudo calcularlo mientras esperábamos
+            if filas is None:
+                filas = _calcular_ranking(db, curso_id)
+                _CACHE_RANKING[curso_id] = (_time.monotonic(), filas)
     return [dict(f) for f in filas]
 
 

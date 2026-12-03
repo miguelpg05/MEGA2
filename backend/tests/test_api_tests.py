@@ -367,12 +367,15 @@ def test_repaso_agrupa_por_pregunta_y_completa_todos(entorno):
     como, ids, Sesion = entorno
     db = Sesion()
     pid = db.query(Pregunta).filter(Pregunta.tema_id == ids["t1"]).first().id
-    # Fallos antiguos duplicados (como los que había antes de esta versión)
-    db.add_all([RegistroFallo(alumno_id=ids["alumno"], pregunta_id=pid, repasada=False) for _ in range(3)])
+    # Desde la migración 0011 solo puede haber UN fallo pendiente por pregunta (los
+    # duplicados antiguos los marca como repasados la propia migración); los ya
+    # repasados no cuentan.
+    db.add_all([RegistroFallo(alumno_id=ids["alumno"], pregunta_id=pid, repasada=True) for _ in range(2)])
+    db.add(RegistroFallo(alumno_id=ids["alumno"], pregunta_id=pid, repasada=False))
     db.commit(); db.close()
 
     cartas = como("alumno").get("/api/repaso/pendientes").json()
-    assert len(cartas) == 1 and cartas[0]["pregunta_id"] == pid and cartas[0]["veces"] == 3
+    assert len(cartas) == 1 and cartas[0]["pregunta_id"] == pid and cartas[0]["veces"] == 1
 
     assert como("alumno").post("/api/repaso/completar", json={"pregunta_id": pid}).status_code == 200
     assert como("alumno").get("/api/repaso/pendientes").json() == []

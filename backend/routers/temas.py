@@ -9,7 +9,7 @@ para no ocultar el temario antiguo mientras se reorganiza en cursos.
 """
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import or_, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager, selectinload, undefer
 
 from models import get_db, Tema, MaterialTema, Usuario, Pregunta
 from routers.auth import get_current_user, es_superadmin
@@ -34,7 +34,7 @@ def listar_temas_del_usuario(
     usuario: Usuario = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Tema)
+    query = db.query(Tema).options(selectinload(Tema.curso))  # sin N+1 en t.curso
 
     if not es_superadmin(usuario):
         ids_cursos = [c.id for c in usuario.cursos]
@@ -72,7 +72,9 @@ def listar_todos_los_materiales(
 ):
     """Todos los PDFs a los que el usuario tiene acceso (para elegir en el resumen).
     Incluye el nombre del tema al que pertenece cada uno."""
-    query = db.query(MaterialTema).join(Tema, Tema.id == MaterialTema.tema_id)
+    # contains_eager: el tema llega en el mismo JOIN (sin una consulta por PDF)
+    query = (db.query(MaterialTema).join(Tema, Tema.id == MaterialTema.tema_id)
+             .options(contains_eager(MaterialTema.tema)))
     if not es_superadmin(usuario):
         ids_cursos = [c.id for c in usuario.cursos]
         if ids_cursos:
@@ -117,7 +119,7 @@ def descargar_material(
     db: Session = Depends(get_db),
 ):
     _tema_accesible(db, usuario, tema_id)
-    material = db.query(MaterialTema).filter(
+    material = db.query(MaterialTema).options(undefer(MaterialTema.contenido)).filter(
         MaterialTema.id == material_id,
         MaterialTema.tema_id == tema_id,
     ).first()

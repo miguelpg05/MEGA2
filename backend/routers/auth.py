@@ -6,6 +6,8 @@ from urllib.parse import urlencode
 from urllib.error import URLError
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
@@ -94,6 +96,39 @@ def get_password_hash(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
+
+
+# Hash de relleno: si el email no existe se comprueba la contraseña contra él para que
+# la respuesta tarde lo mismo y no delate qué cuentas existen.
+_HASH_RELLENO = None
+
+
+def _verificar_sin_delatar(password: str, hashed_password) -> bool:
+    global _HASH_RELLENO
+    if hashed_password:
+        return verify_password(password, hashed_password)
+    if _HASH_RELLENO is None:
+        _HASH_RELLENO = get_password_hash(secrets.token_hex(16))
+    verify_password(password, _HASH_RELLENO)
+    return False
+
+
+def normalizar_email(email) -> str:
+    """Los correos se guardan y comparan en minúsculas y sin espacios."""
+    return (email or "").strip().lower()
+
+
+def _usuario_por_email(db: Session, email: str):
+    """Usuario por email sin distinguir mayúsculas. Si hubiera cuentas antiguas que solo
+    se diferencian en mayúsculas («Profe@…» y «profe@…»), gana la que coincide
+    exactamente con el email normalizado y, si no, la más antigua: siempre la misma."""
+    email = normalizar_email(email)
+    return (
+        db.query(Usuario)
+        .filter(func.lower(Usuario.email) == email)
+        .order_by((Usuario.email == email).desc(), Usuario.id)
+        .first()
+    )
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -262,6 +297,7 @@ MENSAJE_REGISTRO_CERRADO = ("El alta de profesorado la hace la dirección de la 
 def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = Depends(get_db)):
     if not REGISTRO_ABIERTO:
         raise HTTPException(status_code=403, detail=MENSAJE_REGISTRO_CERRADO)
+    usuario.email = normalizar_email(usuario.email)
     _validar_dominio_academia(usuario.email)
     if _rol_por_entorno(usuario.email) == ROL_ESTUDIANTE:
         raise HTTPException(
@@ -271,7 +307,7 @@ def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = 
 
     validar_contrasena(usuario.password)
 
-    db_user = db.query(Usuario).filter(Usuario.email == usuario.email).first()
+    db_user = _usuario_por_email(db, usuario.email)
     if db_user:
         raise HTTPException(status_code=400, detail="Este email ya está registrado")
 
@@ -282,8 +318,11 @@ def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = 
         rol=_rol_por_entorno(usuario.email),
     )
     db.add(nuevo_usuario)
-    db.commit()
-    db.refresh(nuevo_usuario)
+    try:
+        db.commit()
+    except IntegrityError:  # otra petición lo registró a la vez
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Este email ya está registrado")
     return {"mensaje": "Usuario creado con éxito. ¡Ya puedes iniciar sesión!"}
 
 # ENDPOINT: LOGIN con email + contraseña
@@ -291,16 +330,17 @@ def registrar_usuario(request: Request, usuario: UsuarioRegistro, db: Session = 
 @limiter.limit(LIMITE_LOGIN)
 def iniciar_sesion(request: Request, usuario: UsuarioLogin, db: Session = Depends(get_db)):
     # Tras 5 contraseñas erróneas en 15 minutos, la cuenta se bloquea un rato
-    if intentos_login.bloqueada(usuario.email):
+    email = normalizar_email(usuario.email)
+    if intentos_login.bloqueada(email):
         raise HTTPException(
             status_code=429,
             detail="Demasiados intentos fallidos con esta cuenta. Espera 15 minutos y vuelve a intentarlo.",
         )
-    db_user = db.query(Usuario).filter(Usuario.email == usuario.email).first()
-    if not db_user or not db_user.hashed_password or not verify_password(usuario.password, db_user.hashed_password):
-        intentos_login.registrar_fallo(usuario.email)
+    db_user = _usuario_por_email(db, email)
+    if not _verificar_sin_delatar(usuario.password, db_user.hashed_password if db_user else None):
+        intentos_login.registrar_fallo(email)
         raise HTTPException(status_code=400, detail="Email o contraseña incorrectos")
-    intentos_login.limpiar(usuario.email)
+    intentos_login.limpiar(email)
 
     _aplicar_promocion_rol(db_user)  # por si el email entró en ADMIN_EMAILS tras registrarse
     if db_user.rol == ROL_ESTUDIANTE and not _alumno_puede_usar_contrasena(db_user.email):
@@ -365,9 +405,10 @@ def iniciar_sesion_google(request: Request, datos: GoogleLogin, db: Session = De
         raise HTTPException(status_code=401, detail="No se pudo obtener el email de Google.")
     if not email_verificado:
         raise HTTPException(status_code=401, detail="El email de Google no está verificado.")
+    email = normalizar_email(email)
     _validar_dominio_academia(email)
 
-    db_user = db.query(Usuario).filter(Usuario.email == email).first()
+    db_user = _usuario_por_email(db, email)
     if not db_user:
         db_user = Usuario(
             nombre=nombre,
@@ -377,13 +418,19 @@ def iniciar_sesion_google(request: Request, datos: GoogleLogin, db: Session = De
             rol=_rol_por_entorno(email),
         )
         db.add(db_user)
-        db.commit()
-        db.refresh(db_user)
-    else:
-        if not db_user.google_sub and google_sub:
-            db_user.google_sub = google_sub
-        _aplicar_promocion_rol(db_user)  # nunca degrada un rol asignado desde el panel
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Doble clic: otra petición creó la cuenta a la vez. Se usa la que ya existe.
+            db.rollback()
+            db_user = _usuario_por_email(db, email)
+            if not db_user:
+                raise HTTPException(status_code=409, detail="No se pudo crear la cuenta. Vuelve a intentarlo.")
+    # Cuenta ya existente (o recién creada por la otra petición): sin cambios si es nueva
+    if not db_user.google_sub and google_sub:
+        db_user.google_sub = google_sub
+    _aplicar_promocion_rol(db_user)  # nunca degrada un rol asignado desde el panel
+    db.commit()
 
     # Cursos según el Access de la academia (solo alumnos gestionados por la sincronización)
     if aplicar_matriculas_usuario(db, db_user):
@@ -423,8 +470,18 @@ def cambiar_contrasena(datos: CambioContrasena, usuario: Usuario = Depends(get_c
     u = db.get(Usuario, usuario.id)
     if not u.hashed_password:
         raise HTTPException(status_code=400, detail="Tu cuenta entra con Google y no tiene contraseña.")
+    # Mismo bloqueo que el login: con una sesión abierta no se puede probar la
+    # contraseña actual sin límite.
+    clave_intentos = f"cambio:{u.id}"
+    if intentos_login.bloqueada(clave_intentos):
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiados intentos fallidos con esta cuenta. Espera 15 minutos y vuelve a intentarlo.",
+        )
     if not verify_password(datos.actual, u.hashed_password):
+        intentos_login.registrar_fallo(clave_intentos)
         raise HTTPException(status_code=400, detail="La contraseña actual no es correcta.")
+    intentos_login.limpiar(clave_intentos)
     if datos.nueva == datos.actual:
         raise HTTPException(status_code=400, detail="La nueva contraseña debe ser distinta de la actual.")
     validar_contrasena(datos.nueva)

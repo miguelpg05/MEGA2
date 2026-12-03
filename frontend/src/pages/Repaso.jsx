@@ -65,7 +65,8 @@ export default function Repaso() {
       try {
         await apiFetch('/api/repaso/completar', {
           method: 'POST',
-          body: JSON.stringify({ pregunta_id: cartaActual.pregunta_id })
+          body: JSON.stringify({ pregunta_id: cartaActual.pregunta_id }),
+          reintentar: true, // marcar como repasada es idempotente
         });
       } catch (error) {
         console.error("Error al marcar como completado:", error);

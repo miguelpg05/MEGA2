@@ -16,7 +16,8 @@ export default function AvisoPrivacidad() {
     setEnviando(true);
     setError('');
     try {
-      const r = await apiFetch('/api/auth/privacidad/aceptar', { method: 'POST' });
+      // Aceptar es idempotente: se puede reintentar solo ante un fallo de red
+      const r = await apiFetch('/api/auth/privacidad/aceptar', { method: 'POST', reintentar: true });
       if (!r.ok) throw new Error();
       await recargar();
     } catch {

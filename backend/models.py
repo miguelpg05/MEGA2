@@ -1,7 +1,7 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime as _DateTimeSA, Float, Table, LargeBinary, UniqueConstraint, Index, Text, false, true, TypeDecorator
-from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime as _DateTimeSA, Float, Table, LargeBinary, UniqueConstraint, Index, Text, false, true, text, TypeDecorator
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker, deferred
 from datetime import datetime, timezone
 
 
@@ -140,11 +140,13 @@ class MaterialTema(Base):
     nombre_archivo = Column(String, nullable=False)
     tipo_mime = Column(String, nullable=True)
     tamano_bytes = Column(Integer, nullable=True)
-    contenido = Column(LargeBinary, nullable=False)
+    # deferred: el PDF (hasta MAX_PDF_MB) NO se carga al listar materiales; solo al
+    # acceder a él (descarga) o con options(undefer(...)).
+    contenido = deferred(Column(LargeBinary, nullable=False))
     fecha_subida = Column(DateTime, default=ahora_utc)
     # Texto extraído del PDF (se guarda al subirlo o la primera vez que se resume),
     # para no volver a procesar el PDF en cada resumen. Migración 0009.
-    texto = Column(Text, nullable=True)
+    texto = deferred(Column(Text, nullable=True))
 
     tema = relationship("Tema", back_populates="materiales")
 
@@ -178,6 +180,13 @@ class RegistroFallo(Base):
     alumno_id = Column(Integer, index=True)  # alumno (usuarios.id); índice en la migración 0008
     pregunta_id = Column(Integer, ForeignKey("preguntas.id"))
     repasada = Column(Boolean, default=False) # Si está a False, saldrá en el próximo "test de repaso"
+
+    # Un único fallo PENDIENTE por alumno y pregunta (migración 0011). Se inserta con
+    # services/repaso.insertar_fallo_pendiente, que ignora el duplicado.
+    __table_args__ = (
+        Index("uq_registro_fallos_pendiente", "alumno_id", "pregunta_id", unique=True,
+              postgresql_where=text("repasada = false"), sqlite_where=text("repasada = 0")),
+    )
 
 # 4. Tabla de Puntuaciones (Para Rankings) — UNA fila por usuario (acumulativo)
 class Puntuacion(Base):

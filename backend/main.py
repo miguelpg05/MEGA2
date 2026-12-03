@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, undefer
 
 # Modelos, routers y utilidades
 from models import get_db, Pregunta, RegistroFallo, Usuario, IALlamada, Tema, MaterialTema
@@ -19,6 +19,7 @@ from schemas import (
 from services.preguntas import texto_opcion_correcta, textos_correctos
 from services.pdf import extraer_texto_pdf, recortar_repartido, combinar_materiales
 from services.ia import generar_texto, IAError
+from services.repaso import insertar_fallo_pendiente
 from services.limites import limiter, respuesta_limite_superado, clave_usuario, LIMITE_IA
 from slowapi.errors import RateLimitExceeded
 
@@ -158,14 +159,16 @@ def registrar_fallo(datos: FalloRequest, usuario: Usuario = Depends(get_current_
     tema = db.query(Tema).filter(Tema.id == pregunta.tema_id).first()
     if not _tema_accesible_para(usuario, tema):
         raise HTTPException(status_code=403, detail="No tienes acceso a esta pregunta.")
-    # Si ya está pendiente de repaso no se duplica la carta
-    ya_pendiente = db.query(RegistroFallo).filter(
+    # Si ya está pendiente de repaso no se duplica la carta. La comprobación previa
+    # protege aunque la migración 0011 aún no esté aplicada; el índice único parcial
+    # de la 0011 (ON CONFLICT DO NOTHING) cubre además las peticiones simultáneas.
+    ya_pendiente = db.query(RegistroFallo.id).filter(
         RegistroFallo.alumno_id == usuario.id,
         RegistroFallo.pregunta_id == datos.pregunta_id,
         RegistroFallo.repasada == False,  # noqa: E712
     ).first()
     if not ya_pendiente:
-        db.add(RegistroFallo(alumno_id=usuario.id, pregunta_id=datos.pregunta_id))
+        insertar_fallo_pendiente(db, usuario.id, datos.pregunta_id)
         db.commit()
     return {"mensaje": "Fallo guardado en el historial para el repaso automático"}
 
@@ -325,7 +328,8 @@ def _contenido_fuente(datos, usuario: Usuario, db: Session):
         return texto, "el texto proporcionado", ["Texto aportado"], recortado
 
     if datos.material_id:
-        material = db.query(MaterialTema).filter(MaterialTema.id == datos.material_id).first()
+        material = (db.query(MaterialTema).options(undefer(MaterialTema.texto))
+                    .filter(MaterialTema.id == datos.material_id).first())
         if not material:
             raise HTTPException(status_code=404, detail="Material no encontrado.")
         tema = db.query(Tema).filter(Tema.id == material.tema_id).first()
@@ -344,7 +348,8 @@ def _contenido_fuente(datos, usuario: Usuario, db: Session):
         tema = db.query(Tema).filter(Tema.id == tid).first()
         if not tema or not _tema_accesible_para(usuario, tema):
             continue
-        materiales = (db.query(MaterialTema).options(defer(MaterialTema.contenido))
+        # El texto en la misma consulta; el PDF (diferido) solo si hay que extraerlo
+        materiales = (db.query(MaterialTema).options(undefer(MaterialTema.texto))
                       .filter(MaterialTema.tema_id == tema.id).order_by(MaterialTema.id).all())
         for material in materiales:
             texto_pdf = _texto_material(db, material)

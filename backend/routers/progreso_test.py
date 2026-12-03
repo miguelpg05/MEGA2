@@ -14,6 +14,7 @@ from routers.auth import get_current_user, es_superadmin
 from routers.temas import _tema_accesible
 from services.preguntas import texto_opcion_correcta, textos_correctos, letras_correctas, LETRAS_OPCION as LETRAS
 from services.tests_util import clave_orden_natural
+from services.repaso import insertar_fallo_pendiente
 
 router = APIRouter(prefix="/api/test", tags=["Progreso de Tests"])
 
@@ -283,7 +284,8 @@ def entregar_test(datos: EntregaRequest, usuario: Usuario = Depends(get_current_
             correccion[p.id] = ok
             db.add(RespuestaAlumno(alumno_id=usuario.id, pregunta_id=p.id, es_correcta=ok))
             if not ok and p.id not in pendientes:
-                db.add(RegistroFallo(alumno_id=usuario.id, pregunta_id=p.id, repasada=False))
+                # Sin duplicar aunque otra petición lo registre a la vez (índice de la 0011)
+                insertar_fallo_pendiente(db, usuario.id, p.id)
                 pendientes.add(p.id)
 
         total = len(preguntas)

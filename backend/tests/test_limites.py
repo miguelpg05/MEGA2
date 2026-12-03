@@ -48,6 +48,38 @@ def test_login_limite_por_ip():
     assert limites.LIMITE_LOGIN == "20/minute"
 
 
+class _Peticion:
+    def __init__(self, cabeceras, host="10.0.0.1"):
+        self.headers = {k.lower(): v for k, v in cabeceras.items()}
+        self.client = type("C", (), {"host": host})()
+
+
+def test_ip_cliente_no_se_falsifica_con_x_forwarded_for():
+    from services.limites import ip_cliente
+    # El cliente manda su propio X-Forwarded-For; el proxy de Render añade la IP real al final
+    assert ip_cliente(_Peticion({"X-Forwarded-For": "1.1.1.1, 9.9.9.9"})) == "9.9.9.9"
+    assert ip_cliente(_Peticion({"X-Forwarded-For": "9.9.9.9"})) == "9.9.9.9"
+    # true-client-ip ya no se tiene en cuenta (lo podía escribir el cliente)
+    assert ip_cliente(_Peticion({"True-Client-IP": "1.1.1.1", "X-Forwarded-For": "9.9.9.9"})) == "9.9.9.9"
+    # Cloudflare sobrescribe cf-connecting-ip: es la fuente preferida
+    assert ip_cliente(_Peticion({"CF-Connecting-IP": "8.8.8.8", "X-Forwarded-For": "1.1.1.1, 9.9.9.9"})) == "8.8.8.8"
+    assert ip_cliente(_Peticion({})) == "10.0.0.1"
+
+
+def test_bloqueo_por_cuenta_no_acumula_memoria():
+    from services.limites import IntentosFallidos
+    intentos = IntentosFallidos()
+    for i in range(1000):
+        assert not intentos.bloqueada(f"inventado{i}@academiamega.net")
+    assert len(intentos._fallos) == 0  # consultar no crea entradas
+
+    intentos.MAX_CLAVES = 50
+    intentos.ventana = -1  # todo queda caducado al instante: las claves viejas se purgan
+    for i in range(200):
+        intentos.registrar_fallo(f"x{i}@academiamega.net")
+    assert len(intentos._fallos) <= 51
+
+
 def test_ia_limite_por_usuario():
     from services.limites import clave_usuario
     from jose import jwt

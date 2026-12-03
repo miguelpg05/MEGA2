@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session
 from models import Curso, MatriculaAccess, SincronizacionAccess, Usuario, get_db
 from routers.auth import require_superadmin
 from services.access_sync import interpretar_filas, leer_archivo, normalizar, planificar
-from services.matriculas import ROL_ESTUDIANTE, aplicar_matriculas_usuario
+from services.matriculas import ROL_ESTUDIANTE, aplicar_cursos_access
+from services.subidas import leer_subida_acotada
 
 router = APIRouter(prefix="/api/admin/access", tags=["Sincronización Access"])
 
@@ -53,15 +54,13 @@ def estado(_: Usuario = Depends(require_superadmin), db: Session = Depends(get_d
 
 
 @router.post("/sincronizar")
-async def sincronizar(
+def sincronizar(  # def: la BD y la lectura del Excel van al threadpool, no bloquean el event loop
     archivo: UploadFile = File(...),
     aplicar: bool = Query(False),
     admin: Usuario = Depends(require_superadmin),
     db: Session = Depends(get_db),
 ):
-    contenido = await archivo.read()
-    if len(contenido) > MAX_MB * 1024 * 1024:
-        raise HTTPException(status_code=400, detail=f"El archivo supera {MAX_MB} MB.")
+    contenido = leer_subida_acotada(archivo, MAX_MB * 1024 * 1024, f"El archivo supera {MAX_MB} MB.")
     try:
         filas = leer_archivo(archivo.filename, contenido)
         cursos = db.query(Curso).all()
@@ -117,17 +116,22 @@ async def sincronizar(
             db.add(MatriculaAccess(email=email, curso_id=cid, access_id=(al.access_id if al else None) or None,
                                    nombre=(al.nombre if al else None) or None, fecha_sync=ahora))
     db.flush()
-    # Usuarios que ya tienen cuenta: se actualizan sus cursos al momento
+    # Usuarios que ya tienen cuenta: se actualizan sus cursos al momento. Las
+    # matrículas y los cursos se pasan ya cargados (sin 2 consultas por alumno).
+    cursos_por_id = {c.id: c for c in cursos}
     for email in set(deseadas) | gestionados:
         u = usuarios.get(email)
         if u and u.rol == ROL_ESTUDIANTE:
-            aplicar_matriculas_usuario(db, u)
+            al = alumnos.get(email)
+            aplicar_cursos_access(u, deseadas.get(email) or set(), (al.nombre if al else None) or None, cursos_por_id)
     db.add(SincronizacionAccess(
         fecha=ahora, usuario_id=admin.id, archivo=(archivo.filename or "")[:200],
         alumnos=resumen["alumnos"], matriculas=resumen["matriculas"],
         altas=len(altas), bajas=len(bajas), errores=len(errores),
     ))
     db.commit()
+    from routers.ranking import invalidar_cache_ranking
+    invalidar_cache_ranking()   # las altas y bajas cambian quién aparece en cada curso
     resumen["aplicado"] = True
     return resumen
 

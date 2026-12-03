@@ -31,7 +31,7 @@ backend/
     temas.py              # Temas visibles del usuario (con nº de preguntas) y sus materiales
     admin.py              # Panel admin: CRUD temas/tests/preguntas, importación, métricas, roles, ranking
   seed.py                 # Datos demo (idempotente); se ejecuta a mano, no en el arranque
-  alembic/                # Migraciones 0001–0010 (0006: tests multi-tema; 0007: sincronización Access; 0008: índice registro_fallos; 0009: RGPD, índices y texto de PDFs; 0010: penalización, erratas y contraseñas temporales)
+  alembic/                # Migraciones 0001–0011 (0006: tests multi-tema; 0007: sincronización Access; 0008: índice registro_fallos; 0009: RGPD, índices y texto de PDFs; 0010: penalización, erratas y contraseñas temporales; 0011: fallo pendiente único)
   inyectar_preguntas.py   # Script para cargar preguntas desde preguntas.xlsx
   services/               # preguntas.py, tests_util.py (nombres/orden de tests), pdf.py, ia.py, rgpd.py (privacidad, exportación y supresión de datos), academia.py (nombre, dominio y URL del frontend por entorno)
   requirements.txt
@@ -57,7 +57,7 @@ frontend/
 
 **Backend** (desde `backend/`, con el venv activo):
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # producción + pytest (en Render: requirements.txt)
 alembic upgrade head             # crea/actualiza el esquema (BD nueva)
 # alembic stamp head             # BD YA existente (prod): márcala como migrada, NO crees tablas
 python seed.py                   # carga datos demo (temas, preguntas, tests 001-100) — idempotente
@@ -95,6 +95,7 @@ npm run lint
 - `PROFESOR_EMAILS` — emails que se promocionan a **`admin`** (profesor: solo sus cursos asignados).
 - `CUENTAS_PRUEBA_EMAILS` — alumnos de prueba que pueden entrar con contraseña (por defecto `estudiante@academiamega.net`).
 - `LIMITE_LOGIN` / `LIMITE_REGISTRO` / `LIMITE_GOOGLE` / `LIMITE_IA` — opcionales, formato slowapi (por defecto `20/minute`, `5/minute`, `30/minute`, `5/minute;40/day`). `LIMITES_ACTIVOS=0` los desactiva. Ver `services/limites.py`.
+- `CABECERA_IP_CLIENTE` / `PROXIES_CONFIABLES` — de dónde sale la IP para esos límites (por defecto `cf-connecting-ip`, que Cloudflare sobrescribe, y 1 proxy: se toma la última entrada de `X-Forwarded-For`, no la primera, que la puede escribir el cliente).
 - `SENTRY_DSN` — opcional; si se define, activa la monitorización de errores con Sentry.
 - `CORS_ORIGENES_EXTRA` — orígenes extra permitidos (comas). Por defecto solo `https://mega-2-rho.vercel.app` y `localhost:5173`: **las URLs de preview de Vercel ya no pueden llamar a la API**.
 - `VERSION_PRIVACIDAD` — versión vigente de la política (por defecto `2026-11`). Cambiarla obliga a todos a aceptarla de nuevo.
@@ -215,6 +216,7 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 3. **JWT en `localStorage`**: expuesto a XSS. Aceptable para MVP; tenerlo presente.
 4. ~~Pool de conexiones sin configurar~~ → resuelto (nov. 2026): `pool_pre_ping`, `pool_recycle` y tamaño configurable. Sigue siendo recomendable usar el host `-pooler` de Neon en `DATABASE_URL`.
 5. **`inyectar_preguntas.py`** usa `pandas`/`openpyxl`, que no están en `requirements.txt` (script local).
+6. **Dependencias fijadas** (`requirements.txt` con `==`, dic. 2026). `python-jose` y `passlib` apenas se mantienen: valorar migrar a `PyJWT` y `bcrypt` directo.
 
 ---
 
@@ -241,6 +243,8 @@ Todo el temario cuelga de un **`Curso`**. La tabla intermedia `usuario_cursos` (
 - Roles, panel `/admin`, CRUD e importación de contenido, métricas, Sentry y uso de Gemini. Pendiente opcional: rediseñar el ranking (hoy inserta una fila por intento con el nombre; considerar agregación por usuario).
 
 **Al desplegar esta fase** (BD de Neon ya existente): ejecutar `alembic upgrade head` para aplicar la migración `0002` (columna `rol` + tabla `ia_llamadas`), y definir `ADMIN_EMAILS` con tu correo para tener el primer administrador.
+
+**Actualización dic. 2026 (auditoría 4)**: aplicar la `0011` (un único fallo pendiente por alumno y pregunta; marca como repasados los duplicados pendientes) pegando `sql_neon/0011_fallo_pendiente_unico.sql` en el SQL Editor de Neon. Otros cambios: `MaterialTema.contenido`/`texto` son `deferred` (usar `undefer(...)` si hacen falta en una consulta); las subidas (`subir_material`, `importar_preguntas`, `sincronizar`) son `def` con lectura acotada (`services/subidas.py`); fallos de repaso siempre con `services/repaso.insertar_fallo_pendiente`; `apiFetch` solo reintenta GET/HEAD/PUT salvo `reintentar: true`; `vercel.json` lleva cabeceras de seguridad y una CSP en modo *Report-Only* (pasarla a obligatoria tras revisar la consola en producción).
 
 **Actualización nov. 2026 (3)**: aplicar la `0010` (penalización, erratas, contraseñas temporales) pegando el contenido de `sql_neon/0010_penalizacion_erratas_contrasenas.sql` en el SQL Editor de Neon.
 

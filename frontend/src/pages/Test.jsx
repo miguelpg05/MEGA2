@@ -115,6 +115,7 @@ export default function Test() {
       ? apiFetch('/api/test/personalizado', {
           method: 'POST',
           body: JSON.stringify({ tema_ids: config.tema_ids, num_preguntas: config.num_preguntas }),
+          reintentar: true, // solo genera preguntas: se puede repetir
         })
       : apiFetch(`/api/test/generar?test_plantilla_id=${testPlantillaId}`);
 
@@ -153,7 +154,7 @@ export default function Test() {
 
   // ---------- Envíos al backend ----------
   const registrarFallo = (preguntaId) =>
-    apiFetch('/api/test/fallo', { method: 'POST', body: JSON.stringify({ pregunta_id: preguntaId }) })
+    apiFetch('/api/test/fallo', { method: 'POST', body: JSON.stringify({ pregunta_id: preguntaId }), reintentar: true })
       .catch((e) => console.error('Error al registrar fallo:', e));
 
   // Lo que se envía al entregar: solo las opciones marcadas (en letras). La nota,

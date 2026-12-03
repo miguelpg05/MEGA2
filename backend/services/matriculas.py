@@ -21,9 +21,17 @@ def aplicar_matriculas_usuario(db: Session, usuario: Usuario) -> bool:
     if not filas and not usuario.gestionado_access:
         return False  # alumno ajeno al Access: no se toca
     ids = {f.curso_id for f in filas}
-    usuario.cursos = db.query(Curso).filter(Curso.id.in_(ids or [-1])).all()
-    usuario.gestionado_access = True
+    cursos_por_id = {c.id: c for c in db.query(Curso).filter(Curso.id.in_(ids or [-1])).all()}
     nombre = next((f.nombre for f in filas if f.nombre), None)
+    aplicar_cursos_access(usuario, ids, nombre, cursos_por_id)
+    return True
+
+
+def aplicar_cursos_access(usuario: Usuario, curso_ids, nombre, cursos_por_id: dict) -> None:
+    """Deja al alumno exactamente con `curso_ids` (cursos ya cargados en
+    `cursos_por_id`) y lo marca como gestionado por el Access. La sincronización
+    la llama con todo precargado para no hacer consultas por alumno. No hace commit."""
+    usuario.cursos = [cursos_por_id[c] for c in sorted(curso_ids) if c in cursos_por_id]
+    usuario.gestionado_access = True
     if nombre:
         usuario.nombre = nombre  # el nombre del Access es mejor que el alias del correo
-    return True

@@ -1,17 +1,19 @@
-fastapi
-uvicorn
-sqlalchemy
-google-genai
-psycopg2-binary
-passlib
+# Versiones fijadas (dic. 2026): son las que pasan la batería de tests. Actualizar a
+# propósito (pip install -U ... && pytest) y no dejar que un despliegue limpio traiga
+# una versión mayor incompatible (ya pasó con SQLAlchemy 2.1 y el driver por defecto).
+fastapi==0.165.0
+uvicorn==0.55.0
+sqlalchemy==2.1.9
+google-genai==3.7.0
+psycopg2-binary==2.9.13
+passlib==1.9.6
 bcrypt==3.2.2
-python-jose[cryptography]
-python-multipart
-python-dotenv
-google-auth
-alembic
-openpyxl
-pypdf
-sentry-sdk[fastapi]
-slowapi
-pytest
+python-jose[cryptography]==3.5.0
+python-multipart==0.0.34
+python-dotenv==1.2.4
+google-auth==2.63.2
+alembic==1.20.1
+openpyxl==3.1.5
+pypdf==7.2.0
+sentry-sdk==3.0.2
+slowapi==0.1.10

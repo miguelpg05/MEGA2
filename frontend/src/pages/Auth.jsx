@@ -46,6 +46,7 @@ export default function Auth() {
         method: 'POST',
         body: JSON.stringify({ access_token: accessToken }),
         gestionar401: false, // un 401 aquí es un token de Google no válido: se muestra data.detail
+        reintentar: true, // repetir el login no duplica nada (ayuda si el servidor está arrancando)
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || 'No se pudo iniciar sesión con Google');
@@ -116,6 +117,7 @@ export default function Auth() {
         method: 'POST',
         body: JSON.stringify({ email: formData.email, password: formData.password }),
         gestionar401: false, // credenciales incorrectas: se muestra data.detail, no «La sesión ya no es válida»
+        reintentar: true, // repetir el login no duplica nada (ayuda si el servidor está arrancando)
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || 'Error en la autenticación');

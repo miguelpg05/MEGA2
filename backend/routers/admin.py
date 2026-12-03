@@ -15,9 +15,12 @@ from models import ahora_utc
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, cast, Integer, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from routers.ranking import invalidar_cache_ranking
 from services.rgpd import suprimir_usuario as suprimir_usuario_y_datos
 from services.pdf import extraer_texto_pdf
+from services.subidas import leer_subida_acotada
 
 from models import (
     get_db,
@@ -166,7 +169,7 @@ def listar_temas(
     db: Session = Depends(get_db),
 ):
     permitidos = cursos_permitidos_ids(usuario)
-    query = db.query(Tema)
+    query = db.query(Tema).options(selectinload(Tema.curso))  # sin N+1 en t.curso
     if permitidos is not None:
         query = query.filter(Tema.curso_id.in_(permitidos or [-1]))
     if curso_id:
@@ -212,18 +215,34 @@ def editar_tema(tema_id: int, datos: TemaIn, usuario: Usuario = Depends(require_
 def borrar_tema(tema_id: int, usuario: Usuario = Depends(require_gestor), db: Session = Depends(get_db)):
     tema = _tema_o_404(db, tema_id)
     verificar_acceso_curso(usuario, tema.curso_id)
-    # Tests multi-tema cuyo tema PRINCIPAL es este: pasa a serlo otro de sus temas
-    for test in db.query(TestPlantilla).filter(TestPlantilla.tema_id == tema.id).all():
-        otros = [t.id for t in test.temas if t.id != tema.id]
+    # Tests multi-tema cuyo tema PRINCIPAL es este: pasa a serlo otro de sus temas.
+    # Los que se quedan SIN ningún tema se borran también (antes quedaban huérfanos,
+    # apuntando a un tema inexistente y solo visibles para el superadmin).
+    tests_huerfanos = []
+    afectados = db.query(TestPlantilla).filter(_filtro_tests_de_temas([tema.id])).all()
+    for test in afectados:
+        otros = [i for i in test.tema_ids if i != tema.id]
         if otros:
-            test.tema_id = otros[0]
-    # Sus preguntas (y lo que los alumnos respondieron en ellas) se borran con él
-    ids_preguntas = [p[0] for p in db.query(Pregunta.id).filter(Pregunta.tema_id == tema.id).all()]
+            if test.tema_id == tema.id:
+                test.tema_id = otros[0]
+        else:
+            tests_huerfanos.append(test)
+    # Sus preguntas (y lo que los alumnos respondieron en ellas) se borran con él,
+    # junto con las de los tests que se quedan sin tema
+    ids_tests_huerfanos = [t.id for t in tests_huerfanos]
+    ids_preguntas = [p[0] for p in db.query(Pregunta.id).filter(or_(
+        Pregunta.tema_id == tema.id,
+        Pregunta.test_plantilla_id.in_(ids_tests_huerfanos or [-1]),
+    )).all()]
     _borrar_rastro_de_preguntas(db, ids_preguntas)
     if ids_preguntas:
         db.query(Pregunta).filter(Pregunta.id.in_(ids_preguntas)).delete(synchronize_session=False)
+    for test in tests_huerfanos:
+        db.delete(test)
     db.delete(tema)
     db.commit()
+    if tests_huerfanos:
+        invalidar_cache_ranking()
     return {"mensaje": "Tema eliminado"}
 
 
@@ -233,6 +252,7 @@ def borrar_tema(tema_id: int, usuario: Usuario = Depends(require_gestor), db: Se
 # El PDF se guarda en la propia base de datos. Neon (free) son 0,5 GB en total,
 # así que limitamos el tamaño por archivo.
 MAX_PDF_MB = int(os.getenv("MAX_PDF_MB", "10"))
+MAX_IMPORTACION_MB = 10   # Excel/CSV de preguntas
 
 def _material_resumen(m: MaterialTema) -> dict:
     return {
@@ -250,7 +270,7 @@ def listar_materiales(tema_id: int, usuario: Usuario = Depends(require_gestor), 
     return [_material_resumen(m) for m in tema.materiales]
 
 @router.post("/temas/{tema_id}/materiales")
-async def subir_material(
+def subir_material(  # def: pypdf y la BD van al threadpool, no bloquean el event loop
     tema_id: int,
     archivo: UploadFile = File(...),
     usuario: Usuario = Depends(require_gestor),
@@ -263,11 +283,10 @@ async def subir_material(
     if not nombre.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Solo se admiten archivos PDF.")
 
-    contenido = await archivo.read()
+    contenido = leer_subida_acotada(archivo, MAX_PDF_MB * 1024 * 1024,
+                                    f"El PDF supera el máximo permitido de {MAX_PDF_MB} MB.")
     if not contenido:
         raise HTTPException(status_code=400, detail="El archivo está vacío.")
-    if len(contenido) > MAX_PDF_MB * 1024 * 1024:
-        raise HTTPException(status_code=400, detail=f"El PDF supera el máximo permitido de {MAX_PDF_MB} MB.")
     # Se comprueba el contenido, no solo la extensión: un PDF empieza por «%PDF»
     if not contenido.lstrip()[:5].startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="El archivo no es un PDF válido.")
@@ -283,7 +302,7 @@ async def subir_material(
     )
     db.add(material)
     db.commit()
-    db.refresh(material)
+    # Sin refresh(): recargaría también el PDF; los metadatos se recargan solos al leerlos
     return _material_resumen(material)
 
 @router.delete("/materiales/{material_id}")
@@ -325,6 +344,16 @@ def _validar_nombre_test(db: Session, nombre_crudo, excluir_id=None) -> str:
     if q.first():
         raise HTTPException(status_code=400, detail=f"Ya existe un test llamado «{nombre}».")
     return nombre
+
+def _commit_nombre_test(db: Session, nombre: str) -> None:
+    """Commit que traduce a 400 la colisión del nombre único: si dos personas crean a
+    la vez un test con el mismo nombre, la comprobación previa no basta y la BD lo
+    rechaza (antes salía un 500)."""
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Ya existe un test llamado «{nombre}».")
 
 def _ids_pedidos(datos: TestPlantillaIn) -> list:
     """Temas pedidos, sin duplicados y conservando el orden (el primero = principal)."""
@@ -392,7 +421,7 @@ def crear_test(datos: TestPlantillaIn, usuario: Usuario = Depends(require_gestor
     )
     test.temas = temas
     db.add(test)
-    db.commit()
+    _commit_nombre_test(db, test.numero_test)
     db.refresh(test)
     return _test_dict(test, _nombres_temas(db))
 
@@ -424,8 +453,9 @@ def editar_test(test_id: int, datos: TestPlantillaIn, usuario: Usuario = Depends
     if test.tema_id not in [t.id for t in temas]:
         test.tema_id = temas[0].id
     test.total_preguntas = datos.total_preguntas
-    db.commit()
+    _commit_nombre_test(db, test.numero_test)
     db.refresh(test)
+    invalidar_cache_ranking()   # cambiar sus temas cambia en qué cursos puntúa
     return _test_dict(test, _nombres_temas(db))
 
 @router.delete("/tests/{test_id}")
@@ -628,7 +658,7 @@ def plantilla_importar_preguntas(usuario: Usuario = Depends(require_gestor), db:
 
 
 @router.post("/preguntas/importar")
-async def importar_preguntas(
+def importar_preguntas(  # def: no bloquea el event loop mientras importa
     archivo: UploadFile = File(...),
     usuario: Usuario = Depends(require_gestor),
     db: Session = Depends(get_db),
@@ -639,7 +669,8 @@ async def importar_preguntas(
     - Las preguntas que ya existen en ese test (mismo enunciado) se omiten, así que
       reimportar el mismo archivo no duplica nada.
     Solo se aceptan filas de temas a los que tengas acceso."""
-    contenido = await archivo.read()
+    contenido = leer_subida_acotada(archivo, MAX_IMPORTACION_MB * 1024 * 1024,
+                                    f"El archivo supera {MAX_IMPORTACION_MB} MB.")
     try:
         filas = leer_filas(archivo.filename, contenido)
     except ValueError as e:
@@ -776,18 +807,21 @@ def obtener_metricas(usuario: Usuario = Depends(require_gestor), db: Session = D
         })
 
     # --- Preguntas más falladas ---
-    q_fallos = db.query(RegistroFallo.pregunta_id, func.count(RegistroFallo.id).label("veces"))
+    # Una sola consulta (antes: un IN con todas las preguntas del profesor y una
+    # consulta más por cada pregunta del top 10)
+    q_fallos = (
+        db.query(RegistroFallo.pregunta_id, Pregunta.enunciado, func.count(RegistroFallo.id).label("veces"))
+        .join(Pregunta, Pregunta.id == RegistroFallo.pregunta_id)
+    )
     if temas_ok is not None:
-        preguntas_ok = [p[0] for p in db.query(Pregunta.id).filter(Pregunta.tema_id.in_(temas_ok or [-1])).all()]
-        q_fallos = q_fallos.filter(RegistroFallo.pregunta_id.in_(preguntas_ok or [-1]))
-    preguntas_mas_falladas = []
-    for pregunta_id, veces in q_fallos.group_by(RegistroFallo.pregunta_id).order_by(func.count(RegistroFallo.id).desc()).limit(10).all():
-        p = db.query(Pregunta).filter(Pregunta.id == pregunta_id).first()
-        preguntas_mas_falladas.append({
-            "pregunta_id": pregunta_id,
-            "enunciado": p.enunciado if p else "(pregunta eliminada)",
-            "veces_fallada": veces,
-        })
+        q_fallos = q_fallos.filter(Pregunta.tema_id.in_(temas_ok or [-1]))
+    preguntas_mas_falladas = [
+        {"pregunta_id": pregunta_id, "enunciado": enunciado, "veces_fallada": veces}
+        for pregunta_id, enunciado, veces in q_fallos
+        .group_by(RegistroFallo.pregunta_id, Pregunta.enunciado)
+        .order_by(func.count(RegistroFallo.id).desc(), RegistroFallo.pregunta_id)
+        .limit(10).all()
+    ]
 
     # --- Uso de IA (solo lo ve el superadmin: es un coste global) ---
     if es_superadmin(usuario):
@@ -877,6 +911,7 @@ def cambiar_rol(
         raise HTTPException(status_code=400, detail="No puedes quitarte a ti mismo el rol de superadministrador.")
     usuario.rol = datos.rol
     db.commit()
+    invalidar_cache_ranking()   # el ranking solo muestra a los estudiantes
     return {"id": usuario.id, "nombre": usuario.nombre, "email": usuario.email, "rol": usuario.rol}
 
 @router.put("/usuarios/{usuario_id}/cursos")
@@ -896,6 +931,7 @@ def asignar_cursos(
         raise HTTPException(status_code=400, detail="Algún curso indicado no existe.")
     usuario.cursos = cursos
     db.commit()
+    invalidar_cache_ranking()   # cambia en qué rankings de curso aparece
     return {
         "id": usuario.id,
         "nombre": usuario.nombre,
